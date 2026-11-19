@@ -101,7 +101,36 @@ Connect an agent (next section), let it propose requirements, and approve them i
 ## Connect an AI agent
 
 `specheap mcp` is a standard MCP server over **stdio**, so any client that can launch a stdio
-server can use it. For example, with a `.mcp.json` at the root of your project (Claude Code):
+server can use it.
+
+### Using SpecHeap on SpecHeap
+
+This repository ships a [`.mcp.json`](.mcp.json), so you can specify SpecHeap with SpecHeap. After
+the [quick start](#quick-start) install:
+
+```bash
+specheap init          # creates .specheap/specheap.db here (git-ignored: it is your local data)
+specheap serve         # the review UI, in another terminal
+```
+
+Then open the project in Claude Code. It asks you to approve the project's `specheap` server the
+first time; once approved, the agent can read and write your workspace and you review in the UI.
+
+The file runs `python -m specheap mcp --root .`, so `python` must be the interpreter where
+SpecHeap is installed. If it is not the first `python` on your `PATH` (common on Windows and with
+virtual environments), point `SPECHEAP_PYTHON` at it before starting Claude Code:
+
+```bash
+export SPECHEAP_PYTHON=/path/to/SpecHeap/.venv/bin/python         # macOS / Linux
+$env:SPECHEAP_PYTHON = "C:\path\to\SpecHeap\.venv\Scripts\python.exe"   # Windows PowerShell
+```
+
+`${SPECHEAP_PYTHON:-python}` is the variable expansion Claude Code applies to `.mcp.json`:
+the variable if set, otherwise `python`.
+
+### In your own project
+
+Copy the same file to the root of any project (or use an absolute path instead of the variable):
 
 ```json
 {
@@ -115,7 +144,8 @@ server can use it. For example, with a `.mcp.json` at the root of your project (
 ```
 
 On Windows the command is `C:\path\to\.venv\Scripts\python.exe`. Add `--readonly` to expose only
-the read tools.
+the read tools. Run `specheap init` in that project first: the server refuses to start without a
+workspace.
 
 ### What the agent gets
 

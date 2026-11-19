@@ -1,4 +1,6 @@
 .venv/
+# Local SpecHeap workspace (SQLite database): personal data, not source code.
+.specheap/
 node_modules/
 frontend/dist/
 src/specheap/web/static/

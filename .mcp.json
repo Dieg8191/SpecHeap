@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "specheap": {
+      "command": "${SPECHEAP_PYTHON:-python}",
+      "args": ["-m", "specheap", "mcp", "--root", "."]
+    }
+  }
+}
