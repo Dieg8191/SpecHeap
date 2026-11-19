@@ -148,6 +148,94 @@ def test_no_actions_on_approved_epic(client: TestClient, agent: Service) -> None
     assert client.get(f"/api/items/{epic.id}").json()["actions"] == []
 
 
+# ------------------------------------------------ live updates, history, reasons
+
+
+def make_stale(agent: Service, human: Service) -> None:
+    """Approve REQ-001 and SPEC-001, then edit the requirement so the spec turns stale."""
+    for item_id in ("REQ-001", "SPEC-001"):
+        if agent.get_item(item_id).status is Status.DRAFT:
+            agent.propose_item(item_id)
+        human.approve_item(item_id)
+    agent.update_item("REQ-001", {"title": "Changed"}, human.get_item("REQ-001").revision)
+
+
+def test_changes_version_moves_with_every_change(client: TestClient, agent: Service) -> None:
+    first = client.get("/api/changes").json()["version"]
+    assert client.get("/api/changes").json()["version"] == first  # Reads do not move it.
+    agent.create_item(ItemType.EPIC, "New")
+    assert client.get("/api/changes").json()["version"] > first
+
+
+def test_dashboard_carries_the_version_and_stale_reasons(
+    client: TestClient, agent: Service
+) -> None:
+    seed(agent)
+    human = Service(agent._storage, Actor.HUMAN)  # noqa: SLF001
+    make_stale(agent, human)
+    data = client.get("/api/dashboard").json()
+    assert data["version"] == client.get("/api/changes").json()["version"]
+    reason = data["stale_reasons"]["SPEC-001"]  # What the review queue shows.
+    assert reason["kind"] == "upstream_change" and reason["caused_by"] == "REQ-001"
+    assert reason["changed_by"] == "agent"
+    # Only SPEC-001 was reviewed; VER-001 is still a draft and drafts are never staled.
+    assert set(data["stale_reasons"]) == {"SPEC-001"}
+
+
+def test_item_detail_includes_history_and_the_stale_reason(
+    client: TestClient, agent: Service
+) -> None:
+    seed(agent)
+    human = Service(agent._storage, Actor.HUMAN)  # noqa: SLF001
+    make_stale(agent, human)
+
+    spec = client.get("/api/items/SPEC-001").json()
+    assert spec["stale_reason"]["caused_by"] == "REQ-001"
+    assert spec["history"]["entries"][0]["action"] == "mark_stale"
+
+    req = client.get("/api/items/REQ-001").json()
+    assert req["stale_reason"] is None
+    actions = [(e["item_id"], e["action"]) for e in req["history"]["entries"]]
+    assert ("SPEC-001", "mark_stale") in actions  # What the requirement caused.
+    assert req["history"]["total"] >= len(req["history"]["entries"])
+
+
+def test_activity_endpoint_filters_and_pages(client: TestClient, agent: Service) -> None:
+    seed(agent)
+    everything = client.get("/api/activity").json()
+    assert everything["total"] > 5 and everything["entries"][0]["action"] == "propose_item"
+
+    page = client.get("/api/activity", params={"limit": 2, "offset": 1}).json()
+    assert len(page["entries"]) == 2 and page["total"] == everything["total"]
+    assert page["entries"] == everything["entries"][1:3]
+
+    only_req = client.get("/api/activity", params={"item_id": "REQ-001"}).json()
+    assert {e["item_id"] for e in only_req["entries"]} == {"REQ-001"}
+    assert client.get("/api/activity", params={"actor": "human"}).json()["entries"] == []
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"actor": "robot"}, {"limit": "0"}, {"limit": "abc"}, {"limit": "9999"}, {"offset": "-1"}],
+)
+def test_activity_endpoint_rejects_bad_parameters(
+    client: TestClient, params: dict[str, str]
+) -> None:
+    response = client.get("/api/activity", params=params)
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_next_work_endpoint(client: TestClient, agent: Service) -> None:
+    seed(agent)
+    assert client.get("/api/next-work").json() == {"items": []}
+    human = Service(agent._storage, Actor.HUMAN)  # noqa: SLF001
+    human.approve_item("REQ-001")
+    items = client.get("/api/next-work").json()["items"]
+    assert [i["id"] for i in items] == ["REQ-001"] and items[0]["revision"]
+    assert client.get("/api/next-work", params={"limit": "0"}).status_code == 400
+
+
 # --------------------------------------------------------------------- actions
 
 

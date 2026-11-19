@@ -39,8 +39,15 @@ class Storage(Protocol):
         """Append one entry to the audit log."""
         ...
 
-    def log_entries(self) -> list[dict[str, Any]]:
-        """Return the audit log, oldest entry first."""
+    def log_entries(self, *, involving: str | None = None) -> list[dict[str, Any]]:
+        """Return the audit log, oldest entry first.
+
+        With ``involving``, only entries about that item (``id``) or caused by it (``caused_by``).
+        """
+        ...
+
+    def log_count(self) -> int:
+        """A number that grows with every audit entry; clients poll it to detect changes."""
         ...
 
     def transaction(self) -> AbstractContextManager[None]:

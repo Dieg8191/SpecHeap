@@ -34,8 +34,16 @@ class MemoryStorage:
     def append_log(self, entry: dict[str, Any]) -> None:
         self.log.append(dict(entry))
 
-    def log_entries(self) -> list[dict[str, Any]]:
-        return [dict(entry) for entry in self.log]
+    def log_entries(self, *, involving: str | None = None) -> list[dict[str, Any]]:
+        return [
+            dict(entry)
+            for entry in self.log
+            if involving is None
+            or involving in (entry.get("id"), entry.get("caused_by"))
+        ]
+
+    def log_count(self) -> int:
+        return len(self.log)
 
     @contextmanager
     def transaction(self) -> Iterator[None]:

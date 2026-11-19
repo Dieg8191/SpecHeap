@@ -304,6 +304,88 @@ def test_overview_coverage(human: Service) -> None:
     assert overview.gaps > 0 and overview.stale == 0
 
 
+# ------------------------------------------- activity, stale reasons, version
+
+
+def test_activity_is_newest_first_and_can_be_filtered_and_paged(
+    human: Service, agent: Service
+) -> None:
+    chain = build_chain(human)
+    agent.propose_item(chain["req"].id)
+    human.approve_item(chain["req"].id)
+
+    everything = human.get_activity(limit=100)
+    assert everything.total == len(everything.entries) > 5
+    assert everything.entries[0].action == "approve_item"  # Newest first.
+    assert everything.entries[-1].action == "create_item"
+
+    by_agent = human.get_activity(actor="agent")
+    assert {e.actor for e in by_agent.entries} == {"agent"}
+
+    page = human.get_activity(limit=2, offset=1)
+    assert [e.action for e in page.entries] == [e.action for e in everything.entries[1:3]]
+    assert page.total == everything.total
+
+
+def test_item_history_includes_what_the_item_caused(human: Service, agent: Service) -> None:
+    chain = build_chain(human)
+    approve(human, chain["req"].id)
+    approve(human, chain["spec"].id)
+    agent.update_item("REQ-001", {"title": "Changed"}, human.get_item("REQ-001").revision)
+
+    history = human.get_activity(item_id="REQ-001")
+    actions = [(e.item_id, e.action) for e in history.entries]
+    assert ("REQ-001", "update_item") in actions
+    assert ("SPEC-001", "mark_stale") in actions  # An effect of editing REQ-001.
+    assert all(e.item_id in ("REQ-001", "SPEC-001") for e in history.entries)
+
+
+def test_activity_entries_keep_their_details(agent: Service) -> None:
+    agent.create_item(ItemType.EPIC, "E")
+    entry = agent.get_activity().entries[0]
+    assert entry.action == "create_item" and entry.item_id == "EPIC-001"
+    assert entry.details == {"parent": None} and entry.ts
+
+
+def test_stale_reason_names_the_upstream_change_and_who_made_it(
+    human: Service, agent: Service
+) -> None:
+    chain = build_chain(human)
+    approve(human, chain["req"].id)
+    approve(human, chain["spec"].id)
+    agent.update_item("REQ-001", {"title": "Changed"}, human.get_item("REQ-001").revision)
+
+    reason = human.stale_reasons()["SPEC-001"]
+    assert reason.kind == "upstream_change"
+    assert reason.caused_by == "REQ-001" and reason.changed_by == "agent" and reason.ts
+
+
+def test_stale_reason_for_a_failed_verification(human: Service) -> None:
+    chain = build_chain(human)
+    approve(human, chain["req"].id)
+    human.mark_implemented("REQ-001")
+    human.report_verification("VER-001", VerificationResult.PASS)
+    human.report_verification("VER-001", VerificationResult.FAIL)
+
+    assert human.get_item("REQ-001").status is Status.STALE
+    assert human.stale_reasons()["REQ-001"].kind == "failed_verification"
+
+
+def test_only_stale_items_have_a_reason(human: Service) -> None:
+    build_chain(human)
+    assert human.stale_reasons() == {}
+
+
+def test_change_version_grows_with_every_change(human: Service) -> None:
+    before = human.change_version()
+    human.create_item(ItemType.EPIC, "E")
+    after_create = human.change_version()
+    human.propose_item("EPIC-001")
+    assert before < after_create < human.change_version()
+    human.get_overview()  # Reads do not change it.
+    assert human.change_version() == after_create + 1
+
+
 # -------------------------------------------------------- readonly + audit
 
 

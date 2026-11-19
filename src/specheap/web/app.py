@@ -29,11 +29,15 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
-from specheap.core.errors import SpecHeapError
+from specheap.core.errors import SpecHeapError, ValidationFailedError
 from specheap.core.models import Actor, Item, ItemType, Status
 from specheap.core.ports import Storage
 from specheap.core.schemas import ItemDTO, to_dtos
-from specheap.core.service import Gaps, Overview, Service
+from specheap.core.service import ActivityPage, Gaps, Overview, Service, StaleReason
+
+HISTORY_PREVIEW = 15
+MAX_PAGE_SIZE = 200
+_ACTORS = frozenset(actor.value for actor in Actor)
 
 STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_ALLOWED_HOSTS = ("127.0.0.1", "localhost")
@@ -95,11 +99,14 @@ class ActionView(BaseModel):
 
 
 class Dashboard(BaseModel):
-    """Everything the overview page needs in one round trip."""
+    """Everything the overview, review and explorer pages need in one round trip."""
 
+    version: int
+    """Grows with every change; the UI polls ``/api/changes`` and reloads when it moves."""
     overview: Overview
     gaps: Gaps
     items: list[ItemDTO]
+    stale_reasons: dict[str, StaleReason]
 
 
 class ItemDetail(BaseModel):
@@ -111,6 +118,15 @@ class ItemDetail(BaseModel):
     downstream: list[ItemDTO]
     targets: list[ItemDTO]
     actions: list[ActionView]
+    stale_reason: StaleReason | None
+    history: ActivityPage
+    """The most recent activity about this item and what it caused."""
+
+
+class NextWork(BaseModel):
+    """Approved items that are ready to implement."""
+
+    items: list[ItemDTO]
 
 
 # --------------------------------------------------------------------- plumbing
@@ -143,6 +159,22 @@ def _error(code: str, message: str, status_code: int, **extra: Any) -> JSONRespo
 
 def _domain_error(exc: SpecHeapError) -> JSONResponse:
     return JSONResponse({"error": exc.to_dict()}, _STATUS_FOR_CODE.get(exc.code, 409))
+
+
+def _int_param(request: Request, name: str, default: int, *, minimum: int, maximum: int) -> int:
+    raw = request.query_params.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = minimum - 1
+    if not minimum <= value <= maximum:
+        raise ValidationFailedError(
+            f"Query parameter '{name}' must be an integer between {minimum} and {maximum}.",
+            field=name,
+        )
+    return value
 
 
 def create_app(
@@ -178,19 +210,53 @@ def create_app(
             actions=[
                 ActionView(slug=a.slug, label=a.label, style=a.style) for a in actions_for(item)
             ],
+            stale_reason=service.stale_reasons().get(item_id),
+            history=service.get_activity(item_id=item_id, limit=HISTORY_PREVIEW),
         )
 
     async def session(request: Request) -> Response:
         return JSONResponse({"csrf_token": token})
 
+    async def changes(request: Request) -> Response:
+        return JSONResponse({"version": service.change_version()})
+
     async def dashboard(request: Request) -> Response:
+        # The version is read first: if something changes while the rest is read, the client
+        # simply sees a newer version on its next poll and reloads once more.
+        version = service.change_version()
         return _json(
             Dashboard(
+                version=version,
                 overview=service.get_overview(),
                 gaps=service.list_gaps(),
                 items=to_dtos(service.list_items()),
+                stale_reasons=service.stale_reasons(),
             )
         )
+
+    async def activity(request: Request) -> Response:
+        try:
+            actor = request.query_params.get("actor")
+            if actor is not None and actor not in _ACTORS:
+                raise ValidationFailedError(
+                    f"Unknown actor: {actor!r}.", hint=f"Use one of: {', '.join(sorted(_ACTORS))}."
+                )
+            page = service.get_activity(
+                item_id=request.query_params.get("item_id"),
+                actor=actor,
+                limit=_int_param(request, "limit", 50, minimum=1, maximum=MAX_PAGE_SIZE),
+                offset=_int_param(request, "offset", 0, minimum=0, maximum=10_000_000),
+            )
+            return _json(page)
+        except SpecHeapError as exc:
+            return _domain_error(exc)
+
+    async def next_work(request: Request) -> Response:
+        try:
+            limit = _int_param(request, "limit", 50, minimum=1, maximum=MAX_PAGE_SIZE)
+            return _json(NextWork(items=to_dtos(service.next_work(limit))))
+        except SpecHeapError as exc:
+            return _domain_error(exc)
 
     async def item_detail(request: Request) -> Response:
         try:
@@ -236,7 +302,10 @@ def create_app(
     return Starlette(
         routes=[
             Route("/api/session", session),
+            Route("/api/changes", changes),
             Route("/api/dashboard", dashboard),
+            Route("/api/activity", activity),
+            Route("/api/next-work", next_work),
             Route("/api/items/{item_id}", item_detail),
             Route("/api/items/{item_id}/actions/{action}", run_action, methods=["POST"]),
             Route("/api/{rest:path}", api_not_found, methods=["GET", "POST"]),

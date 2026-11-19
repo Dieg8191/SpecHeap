@@ -276,10 +276,21 @@ class SQLiteStorage:
                 ),
             )
 
-    def log_entries(self) -> list[dict[str, Any]]:
+    def log_entries(self, *, involving: str | None = None) -> list[dict[str, Any]]:
         with self._read() as conn:
-            rows = conn.execute("SELECT data FROM audit_log ORDER BY seq").fetchall()
+            if involving is None:
+                rows = conn.execute("SELECT data FROM audit_log ORDER BY seq").fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT data FROM audit_log "
+                    "WHERE item_id = ?1 OR json_extract(data, '$.caused_by') = ?1 ORDER BY seq",
+                    (involving,),
+                ).fetchall()
         return [json.loads(row["data"]) for row in rows]
+
+    def log_count(self) -> int:
+        with self._read() as conn:
+            return int(conn.execute("SELECT COALESCE(MAX(seq), 0) FROM audit_log").fetchone()[0])
 
 
 def _migrate(conn: sqlite3.Connection) -> None:

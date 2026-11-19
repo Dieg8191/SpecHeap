@@ -107,6 +107,35 @@ class Trace(BaseModel):
     downstream: list[Item] = []
 
 
+class ActivityEntry(BaseModel):
+    """One audit log entry, as shown in activity feeds and item history."""
+
+    ts: str
+    actor: str
+    action: str
+    item_id: str | None = None
+    details: dict[str, Any] = {}
+    """Everything else the entry recorded (statuses, causes, results...)."""
+
+
+class ActivityPage(BaseModel):
+    """A page of activity, newest first."""
+
+    entries: list[ActivityEntry]
+    total: int
+
+
+class StaleReason(BaseModel):
+    """Why an item is stale, reconstructed from the audit log."""
+
+    kind: Literal["upstream_change", "failed_verification", "unknown"]
+    caused_by: str | None = None
+    """The item whose change made this one stale (for ``upstream_change``)."""
+    changed_by: str | None = None
+    """Who made that change: ``human`` or ``agent``."""
+    ts: str | None = None
+
+
 class Service:
     """Business operations on the traceability graph, bound to one actor."""
 
@@ -225,6 +254,35 @@ class Service:
             elif item.result is VerificationResult.FAIL:
                 gaps.failed_verifications.append(item.id)
         return gaps
+
+    def get_activity(
+        self,
+        *,
+        item_id: str | None = None,
+        actor: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> ActivityPage:
+        """The audit log, newest first, optionally about one item (and what it caused)."""
+        if item_id is not None:
+            parse_id(item_id)
+        entries = self._storage.log_entries(involving=item_id)
+        if actor is not None:
+            entries = [e for e in entries if e.get("actor") == actor]
+        entries.reverse()
+        page = entries[max(offset, 0) : max(offset, 0) + max(limit, 0)]
+        return ActivityPage(entries=[_to_activity(e) for e in page], total=len(entries))
+
+    def stale_reasons(self) -> dict[str, StaleReason]:
+        """Why each currently stale item is stale."""
+        return {
+            item.id: self._stale_reason(item.id)
+            for item in self.list_items(status=Status.STALE)
+        }
+
+    def change_version(self) -> int:
+        """Grows with every change to the workspace; cheap to poll."""
+        return self._storage.log_count()
 
     # ----------------------------------------------------------------- writes
 
@@ -345,6 +403,36 @@ class Service:
         return item
 
     # -------------------------------------------------------------- internals
+
+    def _stale_reason(self, item_id: str) -> StaleReason:
+        about_item = self._storage.log_entries(involving=item_id)
+        entries = [e for e in about_item if e.get("id") == item_id]
+        cause = next(
+            (
+                e
+                for e in reversed(entries)
+                if e.get("action") == "mark_stale"
+                or (e.get("action") == "derive_status" and e.get("to_status") == Status.STALE.value)
+            ),
+            None,
+        )
+        if cause is None:
+            return StaleReason(kind="unknown")
+        if cause.get("action") == "derive_status":
+            return StaleReason(kind="failed_verification", ts=cause.get("ts"))
+
+        caused_by = cause.get("caused_by")
+        changed_by = None
+        if isinstance(caused_by, str):
+            edits = [
+                e
+                for e in self._storage.log_entries(involving=caused_by)
+                if e.get("id") == caused_by and e.get("action") == "update_item"
+            ]
+            changed_by = edits[-1].get("actor") if edits else None
+        return StaleReason(
+            kind="upstream_change", caused_by=caused_by, changed_by=changed_by, ts=cause.get("ts")
+        )
 
     def _require(self, item_id: str) -> Item:
         parse_id(item_id)  # Validates the format before touching storage.
@@ -474,6 +562,17 @@ class Service:
                 **extra,
             }
         )
+
+
+def _to_activity(entry: dict[str, Any]) -> ActivityEntry:
+    reserved = {"ts", "actor", "action", "id"}
+    return ActivityEntry(
+        ts=str(entry.get("ts", "")),
+        actor=str(entry.get("actor", "")),
+        action=str(entry.get("action", "")),
+        item_id=entry.get("id"),
+        details={k: v for k, v in entry.items() if k not in reserved},
+    )
 
 
 def _sort_key(item: Item) -> tuple[int, int]:

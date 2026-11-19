@@ -118,6 +118,33 @@ def test_removing_links_persists(storage: Storage) -> None:
     assert fetched is not None and fetched.satisfies == []
 
 
+def test_log_entries_can_be_limited_to_one_item_and_its_effects(storage: Storage) -> None:
+    storage.append_log({"id": "REQ-001", "action": "update_item"})
+    storage.append_log({"id": "SPEC-001", "action": "mark_stale", "caused_by": "REQ-001"})
+    storage.append_log({"id": "VER-001", "action": "report_verification"})
+
+    assert [e["action"] for e in storage.log_entries(involving="REQ-001")] == [
+        "update_item",
+        "mark_stale",
+    ]
+    only_ver = storage.log_entries(involving="VER-001")
+    assert [e["action"] for e in only_ver] == ["report_verification"]
+    assert storage.log_entries(involving="EPIC-009") == []
+    assert len(storage.log_entries()) == 3
+
+
+def test_log_count_grows_with_every_entry_and_ignores_rolled_back_ones(storage: Storage) -> None:
+    assert storage.log_count() == 0
+    storage.append_log({"action": "a"})
+    storage.append_log({"action": "b"})
+    assert storage.log_count() == 2
+    with pytest.raises(RuntimeError):
+        with storage.transaction():
+            storage.append_log({"action": "lost"})
+            raise RuntimeError("boom")
+    assert storage.log_count() == 2
+
+
 # ------------------------------------------------------------ transactions
 
 
