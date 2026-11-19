@@ -1,4 +1,4 @@
-import type { Dashboard, ItemDetail } from './types'
+import type { Actor, ActivityPage, Dashboard, ItemDetail, NextWork } from './types'
 
 /** An error returned by the API, using the same codes as the Python core. */
 export class ApiError extends Error {
@@ -13,6 +13,11 @@ export class ApiError extends Error {
     this.status = status
     this.hint = hint
   }
+}
+
+/** Normalize anything thrown while talking to the API into an `ApiError`. */
+export function toApiError(error: unknown): ApiError {
+  return error instanceof ApiError ? error : new ApiError('UNKNOWN', String(error), 0)
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -56,8 +61,31 @@ async function post<T>(path: string): Promise<T> {
   }
 }
 
+export interface ActivityQuery {
+  itemId?: string
+  actor?: Actor
+  limit?: number
+  offset?: number
+}
+
+function queryString(params: Record<string, string | number | undefined>): string {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') search.set(key, String(value))
+  }
+  const text = search.toString()
+  return text ? `?${text}` : ''
+}
+
 export const api = {
   dashboard: () => request<Dashboard>('/api/dashboard'),
+  /** A cheap number that grows with every change in the workspace. */
+  changes: () => request<{ version: number }>('/api/changes'),
+  activity: (query: ActivityQuery = {}) =>
+    request<ActivityPage>(
+      `/api/activity${queryString({ item_id: query.itemId, actor: query.actor, limit: query.limit, offset: query.offset })}`,
+    ),
+  nextWork: (limit = 50) => request<NextWork>(`/api/next-work${queryString({ limit })}`),
   item: (id: string) => request<ItemDetail>(`/api/items/${encodeURIComponent(id)}`),
   runAction: (id: string, action: string) =>
     post<ItemDetail>(`/api/items/${encodeURIComponent(id)}/actions/${encodeURIComponent(action)}`),

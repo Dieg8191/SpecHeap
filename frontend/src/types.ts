@@ -36,9 +36,41 @@ export interface Gaps {
   failed_verifications: string[]
 }
 
+export type Actor = 'human' | 'agent' | 'system'
+
+export interface StaleReason {
+  kind: 'upstream_change' | 'failed_verification' | 'unknown'
+  /** The item whose change made this one stale (for `upstream_change`). */
+  caused_by: string | null
+  /** Who made that change. */
+  changed_by: string | null
+  ts: string | null
+}
+
+export interface ActivityEntry {
+  ts: string
+  actor: Actor
+  action: string
+  item_id: string | null
+  /** Everything else the audit entry recorded: statuses, causes, results... */
+  details: Record<string, unknown>
+}
+
+export interface ActivityPage {
+  entries: ActivityEntry[]
+  total: number
+}
+
 export interface Dashboard {
+  /** Grows with every change; the UI polls `/api/changes` and reloads when it moves. */
+  version: number
   overview: Overview
   gaps: Gaps
+  items: Item[]
+  stale_reasons: Record<string, StaleReason>
+}
+
+export interface NextWork {
   items: Item[]
 }
 
@@ -55,4 +87,7 @@ export interface ItemDetail {
   downstream: Item[]
   targets: Item[]
   actions: ActionView[]
+  stale_reason: StaleReason | null
+  /** The most recent activity about this item and what it caused. */
+  history: ActivityPage
 }

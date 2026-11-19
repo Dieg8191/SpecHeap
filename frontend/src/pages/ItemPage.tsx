@@ -2,6 +2,7 @@ import Alert from '@mui/material/Alert'
 import AlertTitle from '@mui/material/AlertTitle'
 import Box from '@mui/material/Box'
 import Breadcrumbs from '@mui/material/Breadcrumbs'
+import Button from '@mui/material/Button'
 import Card from '@mui/material/Card'
 import CircularProgress from '@mui/material/CircularProgress'
 import Link from '@mui/material/Link'
@@ -10,23 +11,26 @@ import Step from '@mui/material/Step'
 import StepLabel from '@mui/material/StepLabel'
 import Stepper from '@mui/material/Stepper'
 import Typography from '@mui/material/Typography'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link as RouterLink, useParams } from 'react-router-dom'
 import { api } from '../api'
 import type { ApiError } from '../api'
 import ActionButtons from '../components/ActionButtons'
+import ActivityList from '../components/ActivityList'
 import EmptyState from '../components/EmptyState'
 import ErrorAlert from '../components/ErrorAlert'
 import ItemRows, { ItemLink } from '../components/ItemRow'
 import ResultChip from '../components/ResultChip'
 import RichText from '../components/RichText'
 import SectionCard from '../components/SectionCard'
+import StaleReasonText from '../components/StaleReasonText'
 import StatusChip from '../components/StatusChip'
 import TypeIcon from '../components/TypeIcon'
 import { useApi } from '../hooks/useApi'
 import { TYPE_LABEL, lifecycleFor } from '../lib/meta'
 import { MONO } from '../theme'
-import type { Item, ItemDetail } from '../types'
+import type { Item, ItemDetail, StaleReason } from '../types'
+import { useWorkspace } from '../workspace'
 
 const CHILD_TITLE: Record<Item['type'], string> = {
   epic: 'Features',
@@ -37,12 +41,12 @@ const CHILD_TITLE: Record<Item['type'], string> = {
 }
 
 /** Where the item is in its lifecycle. Stale items get an explanation instead of a position. */
-function Lifecycle({ item }: { item: Item }) {
+function Lifecycle({ item, reason }: { item: Item; reason: StaleReason | null }) {
   if (item.status === 'stale') {
     return (
       <Alert severity="warning">
         <AlertTitle>Needs review</AlertTitle>
-        Something upstream changed after this item was approved. Review it and approve it again to confirm it is still valid.
+        This item became stale because <StaleReasonText reason={reason} />. Check that it still holds, then approve it again.
       </Alert>
     )
   }
@@ -132,8 +136,9 @@ function VerificationOutcome({ item }: { item: Item }) {
 }
 
 function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail: ItemDetail) => void }) {
+  const { refresh } = useWorkspace()
   const [actionError, setActionError] = useState<ApiError | null>(null)
-  const { item, ancestors, children, downstream, targets, actions } = detail
+  const { item, ancestors, children, downstream, targets, actions, stale_reason: staleReason, history } = detail
 
   useEffect(() => {
     document.title = `${item.id} · SpecHeap`
@@ -141,6 +146,11 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
       document.title = 'SpecHeap'
     }
   }, [item.id])
+
+  const titles = useMemo(
+    () => new Map([item, ...ancestors, ...children, ...downstream, ...targets].map((i): [string, string] => [i.id, i.title])),
+    [item, ancestors, children, downstream, targets],
+  )
 
   // Verifications can be children or linked from elsewhere; show each once.
   const verifications = [...children, ...downstream].filter(
@@ -166,11 +176,7 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
 
       {actionError && <ErrorAlert error={actionError} onClose={() => setActionError(null)} />}
 
-      <Stack
-        direction={{ xs: 'column', sm: 'row' }}
-        spacing={2}
-        sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}
-      >
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
         <Stack direction="row" spacing={2} sx={{ alignItems: 'center', minWidth: 0 }}>
           <TypeIcon type={item.type} size={44} />
           <Box sx={{ minWidth: 0 }}>
@@ -192,22 +198,16 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
             onDone={(next) => {
               setActionError(null)
               onChange(next)
+              void refresh()
             }}
             onError={setActionError}
           />
         )}
       </Stack>
 
-      <Lifecycle item={item} />
+      <Lifecycle item={item} reason={staleReason} />
 
-      <Box
-        sx={{
-          display: 'grid',
-          gap: 3,
-          alignItems: 'start',
-          gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(0, 1fr) 300px' },
-        }}
-      >
+      <Box sx={{ display: 'grid', gap: 3, alignItems: 'start', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(0, 1fr) 300px' } }}>
         <Stack spacing={3}>
           <SectionCard title={item.type === 'verification' ? 'How to verify' : 'Description'}>
             {item.body ? <RichText text={item.body} ears={item.type === 'req'} /> : <Typography color="text.secondary">No description.</Typography>}
@@ -221,11 +221,7 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
               subtitle={verifications.length ? `${verifications.filter((v) => v.result === 'pass').length} of ${verifications.length} pass` : undefined}
               flush
             >
-              {verifications.length === 0 ? (
-                <EmptyState>No verifications yet. This is a traceability gap.</EmptyState>
-              ) : (
-                <ItemRows items={verifications} showResult />
-              )}
+              {verifications.length === 0 ? <EmptyState>No verifications yet. This is a traceability gap.</EmptyState> : <ItemRows items={verifications} showResult />}
             </SectionCard>
           )}
 
@@ -240,6 +236,21 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
               <ItemRows items={otherDownstream} />
             </SectionCard>
           )}
+
+          <SectionCard
+            title="History"
+            subtitle={history.total > 0 ? `${history.total} entr${history.total === 1 ? 'y' : 'ies'}, including what this item caused` : undefined}
+            action={
+              history.total > history.entries.length ? (
+                <Button component={RouterLink} to={`/activity?item=${item.id}`} size="small">
+                  View all
+                </Button>
+              ) : undefined
+            }
+            flush
+          >
+            {history.entries.length === 0 ? <EmptyState>No recorded activity.</EmptyState> : <ActivityList entries={history.entries} titles={titles} />}
+          </SectionCard>
         </Stack>
 
         <Details item={item} targets={targets} />
@@ -250,7 +261,8 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
 
 export default function ItemPage() {
   const { id = '' } = useParams()
-  const { data, error, loading, setData } = useApi(() => api.item(id), [id])
+  const { version } = useWorkspace()
+  const { data, error, loading, setData } = useApi(() => api.item(id), [id, version])
 
   if (error) {
     return (
@@ -262,6 +274,7 @@ export default function ItemPage() {
       </Stack>
     )
   }
-  if (!data) return loading ? <CircularProgress aria-label="Loading" /> : null
+  // While moving between items, show a spinner rather than the previous item for a moment.
+  if (!data || data.item.id !== id) return loading ? <CircularProgress aria-label="Loading" /> : null
   return <ItemView detail={data} onChange={setData} />
 }

@@ -140,13 +140,26 @@ Errors are structured (`code`, `message`, `hint`) so an agent can recover on its
 
 ## Web UI
 
-`specheap serve` starts a React + Material UI app with:
+`specheap serve` starts a React + Material UI app with a sidebar and six pages:
 
-- an **overview**: items, requirement coverage, open gaps, a status distribution bar;
-- a **review queue** of proposed and stale items, each with an Approve button;
-- a **traceability tree** with filters by text and status and per-requirement verification progress;
-- an **item page**: lifecycle stepper, highlighted EARS requirements, verification results with
-  their evidence, and the lifecycle actions you are allowed to take. Light and dark themes.
+| Page | What it is for |
+|---|---|
+| **Overview** | Items, requirement coverage, open gaps, a status bar, and previews of the review queue, recent activity and next work. |
+| **Review** | The queue of proposed and stale items. The list is on the left, the selected item on the right. Approve one item or a selection in bulk. A stale item says why: *"REQ-008 was edited by an agent 2 h ago"*. |
+| **Explorer** | The full traceability tree, filterable by text and status, with verification progress per requirement. |
+| **Gaps** | Requirements without a spec or verification, unverified specs, failed verifications and stale items. |
+| **Activity** | A timeline of the audit log: who (human, agent or system) did what, and what it set off. Filter by actor or item. |
+| **Next work** | Approved requirements and specs that are ready to implement. |
+
+Item pages show the lifecycle stepper, highlighted EARS requirements, verification results with
+their evidence, the item's history and the actions you may take. Light and dark themes.
+
+**It updates by itself.** The page checks for changes every few seconds (a tiny request, paused
+while the tab is hidden), so what an agent proposes over MCP appears in your queue without
+reloading. The green *Live* dot turns amber if the server cannot be reached.
+
+**Keyboard.** `Ctrl+K` (or `/`) opens a search that jumps to any page or item; typing `req9` goes
+straight to `REQ-009`. In Review: `j` / `k` move, `a` approves, `x` selects, `o` opens the item.
 
 The UI can approve specs and has no login, so it is built for local use: it binds to loopback,
 validates the `Host` header, requires a CSRF token for every action and sends a strict
@@ -227,7 +240,7 @@ the CLI.
 - Not published to PyPI, so `uvx specheap` does not work yet; there is no CI.
 - The MCP server has been exercised through the SDK client but not yet through an interactive
   agent such as Claude Code. That is the next validation step.
-- The UI reviews and approves but does not edit item content; agents and the API do.
+- The UI reviews and approves but does not create or edit items; agents do that over MCP.
 - No authentication or multi-user hosting. The web UI is local-only by design for now.
 
 **Planned:** item history and diffs (an `item_versions` table, see
