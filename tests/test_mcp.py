@@ -21,6 +21,7 @@ READ_TOOLS = {
     "get_item",
     "get_context",
     "trace",
+    "get_history",
     "list_gaps",
     "next_work",
 }
@@ -144,6 +145,29 @@ def test_agent_cannot_reach_approved_state(storage: Storage) -> None:
     proposed, impl = run_with_client(storage, scenario)
     assert proposed["status"] == "proposed"
     assert impl["code"] == "VALIDATION_ERROR"
+
+
+def test_agent_reads_a_reviewers_comment_through_history(storage: Storage) -> None:
+    human = Service(storage, Actor.HUMAN)
+
+    async def scenario(client: Client) -> dict[str, Any]:
+        epic = await call(client, "create_item", item_type="epic", title="Auth")
+        await call(client, "propose_item", item_id=epic["id"])
+        human.request_changes(epic["id"], "Name the success metric.")
+        after = await call(client, "get_item", item_id=epic["id"])
+        history = await call(client, "get_history", item_id=epic["id"])
+        limited = await call(client, "get_history", item_id=epic["id"], limit=1)
+        missing = await call_error(client, "get_history", item_id="EPIC-099")
+        return {"after": after, "history": history, "limited": limited, "missing": missing}
+
+    out = run_with_client(storage, scenario)
+    assert out["after"]["status"] == "draft"  # Back with its author.
+    latest = out["history"]["entries"][0]
+    assert latest["action"] == "request_changes" and latest["actor"] == "human"
+    assert latest["details"]["comment"] == "Name the success metric."
+    assert [e["action"] for e in out["history"]["entries"]][-1] == "create_item"
+    assert len(out["limited"]["entries"]) == 1 and out["limited"]["total"] == 3
+    assert out["missing"]["code"] == "NOT_FOUND"
 
 
 def test_structured_errors_have_code_and_hint(storage: Storage) -> None:

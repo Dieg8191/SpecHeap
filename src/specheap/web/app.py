@@ -30,13 +30,23 @@ from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, R
 from starlette.routing import Route
 
 from specheap.core.errors import SpecHeapError, ValidationFailedError
-from specheap.core.models import Actor, Item, ItemType, Status
+from specheap.core.models import Actor, Item, ItemType, Status, VerificationResult
 from specheap.core.ports import Storage
 from specheap.core.schemas import ItemDTO, to_dtos
-from specheap.core.service import ActivityPage, Gaps, Overview, Service, StaleReason
+from specheap.core.service import (
+    MAX_COMMENT_LENGTH,
+    ActivityPage,
+    Gaps,
+    Overview,
+    Service,
+    StaleReason,
+)
 
 HISTORY_PREVIEW = 15
 MAX_PAGE_SIZE = 200
+MAX_BODY_CHARS = 100_000
+MAX_EVIDENCE_CHARS = 20_000
+MAX_RUN_REF_CHARS = 200
 _ACTORS = frozenset(actor.value for actor in Actor)
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -66,7 +76,9 @@ class Action:
     slug: str
     label: str
     style: str
-    run: Callable[[Service, str], Item]
+    run: Callable[[Service, str], Item] | None = None
+    """Runs the action. ``None`` for actions that need input and have their own endpoint."""
+    needs_input: bool = False
 
 
 ACTIONS: dict[str, Action] = {
@@ -76,13 +88,17 @@ ACTIONS: dict[str, Action] = {
         "implement", "Mark implemented", "secondary", lambda s, i: s.mark_implemented(i)
     ),
 }
+# Needs a comment, so it is not part of the generic action endpoint.
+REQUEST_CHANGES = Action("request-changes", "Request changes", "secondary", needs_input=True)
 
 
 def actions_for(item: Item) -> list[Action]:
     """Actions that make sense for the item's current status."""
     if item.status is Status.DRAFT:
         return [ACTIONS["propose"]]
-    if item.status in (Status.PROPOSED, Status.STALE):
+    if item.status is Status.PROPOSED:
+        return [ACTIONS["approve"], REQUEST_CHANGES]
+    if item.status is Status.STALE:
         return [ACTIONS["approve"]]
     if item.status is Status.APPROVED and item.type in (ItemType.REQ, ItemType.SPEC):
         return [ACTIONS["implement"]]
@@ -96,6 +112,8 @@ class ActionView(BaseModel):
     slug: str
     label: str
     style: str
+    needs_input: bool = False
+    """The UI must ask for a comment first (and call the dedicated endpoint)."""
 
 
 class Dashboard(BaseModel):
@@ -161,6 +179,37 @@ def _domain_error(exc: SpecHeapError) -> JSONResponse:
     return JSONResponse({"error": exc.to_dict()}, _STATUS_FOR_CODE.get(exc.code, 409))
 
 
+async def _json_body(request: Request) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise ValidationFailedError(
+            "The request body must be a JSON object.",
+            hint="Send Content-Type: application/json with an object such as {\"title\": \"...\"}.",
+        )
+    return body
+
+
+def _text(
+    body: dict[str, Any], key: str, *, required: bool, max_length: int, default: str | None = None
+) -> str | None:
+    """A string field of a JSON body, validated for presence, type and length."""
+    value = body.get(key, default)
+    if value is None:
+        if required:
+            raise ValidationFailedError(f"'{key}' is required.", field=key)
+        return None
+    if not isinstance(value, str):
+        raise ValidationFailedError(f"'{key}' must be a string.", field=key)
+    if len(value) > max_length:
+        raise ValidationFailedError(
+            f"'{key}' is too long (maximum {max_length} characters).", field=key
+        )
+    return value
+
+
 def _int_param(request: Request, name: str, default: int, *, minimum: int, maximum: int) -> int:
     raw = request.query_params.get(name)
     if raw is None:
@@ -208,10 +257,25 @@ def create_app(
             downstream=to_dtos([i for i in context.descendants if i.id not in child_ids]),
             targets=to_dtos([service.get_item(t) for t in (*item.satisfies, *item.verifies)]),
             actions=[
-                ActionView(slug=a.slug, label=a.label, style=a.style) for a in actions_for(item)
+                ActionView(
+                    slug=a.slug, label=a.label, style=a.style, needs_input=a.needs_input
+                )
+                for a in actions_for(item)
             ],
             stale_reason=service.stale_reasons().get(item_id),
             history=service.get_activity(item_id=item_id, limit=HISTORY_PREVIEW),
+        )
+
+    def csrf_error(request: Request) -> JSONResponse | None:
+        """A 403 response when the CSRF header is missing or wrong, otherwise ``None``."""
+        submitted = request.headers.get(CSRF_HEADER, "")
+        if secrets.compare_digest(submitted.encode(), token.encode()):
+            return None
+        return _error(
+            "CSRF_INVALID",
+            "Missing or invalid CSRF token.",
+            403,
+            hint="Reload the page to obtain a fresh token.",
         )
 
     async def session(request: Request) -> Response:
@@ -265,22 +329,106 @@ def create_app(
             return _domain_error(exc)
 
     async def run_action(request: Request) -> Response:
-        submitted = request.headers.get(CSRF_HEADER, "")
-        if not secrets.compare_digest(submitted.encode(), token.encode()):
-            return _error(
-                "CSRF_INVALID",
-                "Missing or invalid CSRF token.",
-                403,
-                hint="Reload the page to obtain a fresh token.",
-            )
+        if (denied := csrf_error(request)) is not None:
+            return denied
         action = ACTIONS.get(request.path_params["action"])
-        if action is None:
+        if action is None or action.run is None:
             return _error(
                 "UNKNOWN_ACTION", "Unknown action.", 404, hint=f"Use: {', '.join(ACTIONS)}."
             )
         item_id: str = request.path_params["item_id"]
         try:
             action.run(service, item_id)
+            return _json(detail(item_id))
+        except SpecHeapError as exc:
+            return _domain_error(exc)
+
+    async def create_item(request: Request) -> Response:
+        if (denied := csrf_error(request)) is not None:
+            return denied
+        try:
+            body = await _json_body(request)
+            type_text = _text(body, "type", required=True, max_length=20)
+            try:
+                item_type = ItemType(type_text)
+            except ValueError:
+                raise ValidationFailedError(
+                    f"Unknown item type: {type_text!r}.",
+                    hint=f"Use one of: {', '.join(t.value for t in ItemType)}.",
+                    field="type",
+                ) from None
+            created = service.create_item(
+                item_type,
+                _text(body, "title", required=True, max_length=200) or "",
+                parent_id=_text(body, "parent_id", required=False, max_length=20),
+                body=_text(body, "body", required=False, max_length=MAX_BODY_CHARS) or "",
+            )
+            return _json(detail(created.id), 201)
+        except SpecHeapError as exc:
+            return _domain_error(exc)
+
+    async def update_item(request: Request) -> Response:
+        if (denied := csrf_error(request)) is not None:
+            return denied
+        item_id: str = request.path_params["item_id"]
+        try:
+            body = await _json_body(request)
+            revision = _text(body, "expected_revision", required=True, max_length=64)
+            patch: dict[str, str] = {}
+            title = _text(body, "title", required=False, max_length=200)
+            text = _text(body, "body", required=False, max_length=MAX_BODY_CHARS)
+            if title is not None:
+                patch["title"] = title
+            if text is not None:
+                patch["body"] = text
+            if not patch:
+                raise ValidationFailedError("Nothing to update.", hint="Provide title and/or body.")
+            service.update_item(item_id, patch, revision or "")
+            return _json(detail(item_id))
+        except SpecHeapError as exc:
+            return _domain_error(exc)
+
+    async def edit_impact(request: Request) -> Response:
+        try:
+            return _json(service.edit_impact(request.path_params["item_id"]))
+        except SpecHeapError as exc:
+            return _domain_error(exc)
+
+    async def report_result(request: Request) -> Response:
+        if (denied := csrf_error(request)) is not None:
+            return denied
+        item_id: str = request.path_params["item_id"]
+        try:
+            body = await _json_body(request)
+            result_text = _text(body, "result", required=True, max_length=20)
+            try:
+                result = VerificationResult(result_text)
+            except ValueError:
+                raise ValidationFailedError(
+                    f"Unknown result: {result_text!r}.",
+                    hint=f"Use one of: {', '.join(r.value for r in VerificationResult)}.",
+                    field="result",
+                ) from None
+            service.report_verification(
+                item_id,
+                result,
+                evidence=_text(body, "evidence", required=False, max_length=MAX_EVIDENCE_CHARS)
+                or "",
+                run_ref=_text(body, "run_ref", required=False, max_length=MAX_RUN_REF_CHARS)
+                or None,
+            )
+            return _json(detail(item_id))
+        except SpecHeapError as exc:
+            return _domain_error(exc)
+
+    async def request_changes(request: Request) -> Response:
+        if (denied := csrf_error(request)) is not None:
+            return denied
+        item_id: str = request.path_params["item_id"]
+        try:
+            body = await _json_body(request)
+            comment = _text(body, "comment", required=True, max_length=MAX_COMMENT_LENGTH)
+            service.request_changes(item_id, comment or "")
             return _json(detail(item_id))
         except SpecHeapError as exc:
             return _domain_error(exc)
@@ -306,7 +454,12 @@ def create_app(
             Route("/api/dashboard", dashboard),
             Route("/api/activity", activity),
             Route("/api/next-work", next_work),
+            Route("/api/items", create_item, methods=["POST"]),
             Route("/api/items/{item_id}", item_detail),
+            Route("/api/items/{item_id}", update_item, methods=["PATCH"]),
+            Route("/api/items/{item_id}/impact", edit_impact),
+            Route("/api/items/{item_id}/result", report_result, methods=["POST"]),
+            Route("/api/items/{item_id}/request-changes", request_changes, methods=["POST"]),
             Route("/api/items/{item_id}/actions/{action}", run_action, methods=["POST"]),
             Route("/api/{rest:path}", api_not_found, methods=["GET", "POST"]),
             Route("/{path:path}", frontend),

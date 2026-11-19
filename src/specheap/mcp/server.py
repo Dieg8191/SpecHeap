@@ -22,14 +22,16 @@ from specheap import __version__
 from specheap.core.errors import SpecHeapError, ValidationFailedError
 from specheap.core.models import Actor, ItemType, Status, VerificationResult
 from specheap.core.schemas import ContextDTO, ItemDTO, TraceDTO, context_dto, to_dtos
-from specheap.core.service import Gaps, Overview, Relation, Service
+from specheap.core.service import ActivityPage, Gaps, Overview, Relation, Service
 
 INSTRUCTIONS = """\
 SpecHeap stores a Spec-Driven Development graph: Epic > Feature > Requirement > Spec > \
 Verification. Start with get_overview or list_gaps, then get_context(id) for the item you \
 work on. You can create and edit items and propose them for review, but only a human can \
 approve. Editing an approved item sends it back to 'proposed' and marks dependents 'stale'. \
-Always pass the latest revision to update_item. Report test outcomes with report_verification."""
+Always pass the latest revision to update_item. Report test outcomes with report_verification. \
+If a human sends an item back (its status returns to 'draft'), read their comment with \
+get_history, revise the item and propose it again."""
 
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 200
@@ -126,6 +128,14 @@ def build_server(service: Service) -> MCPServer:
             upstream=to_dtos(result.upstream),
             downstream=to_dtos(result.downstream),
         )
+
+    @read_tool
+    def get_history(item_id: str, limit: int = 20) -> ActivityPage:
+        """Recent changes to an item and to what it caused, newest first. Read this when an item
+        comes back to 'draft': a reviewer's comment is in the details of its 'request_changes'
+        entry."""
+        service.get_item(item_id)  # Unknown ids are an error, not an empty history.
+        return service.get_activity(item_id=item_id, limit=min(max(limit, 1), 100))
 
     @read_tool
     def list_gaps(scope_id: str | None = None) -> Gaps:

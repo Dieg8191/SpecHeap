@@ -86,7 +86,15 @@ def test_item_detail(client: TestClient, agent: Service) -> None:
     assert [a["id"] for a in data["ancestors"]] == ["EPIC-001", "FEAT-001"]
     assert [c["id"] for c in data["children"]] == ["SPEC-001", "VER-001"]
     assert data["downstream"] == [] and data["targets"] == []
-    assert data["actions"] == [{"slug": "approve", "label": "Approve", "style": "primary"}]
+    assert data["actions"] == [
+        {"slug": "approve", "label": "Approve", "style": "primary", "needs_input": False},
+        {
+            "slug": "request-changes",
+            "label": "Request changes",
+            "style": "secondary",
+            "needs_input": True,
+        },
+    ]
 
 
 def test_downstream_excludes_direct_children(client: TestClient, agent: Service) -> None:
@@ -121,7 +129,7 @@ def test_unknown_api_route_is_json_404(client: TestClient) -> None:
     ("status", "expected"),
     [
         (Status.DRAFT, ["propose"]),
-        (Status.PROPOSED, ["approve"]),
+        (Status.PROPOSED, ["approve", "request-changes"]),
         (Status.APPROVED, ["implement"]),
     ],
 )
@@ -234,6 +242,252 @@ def test_next_work_endpoint(client: TestClient, agent: Service) -> None:
     items = client.get("/api/next-work").json()["items"]
     assert [i["id"] for i in items] == ["REQ-001"] and items[0]["revision"]
     assert client.get("/api/next-work", params={"limit": "0"}).status_code == 400
+
+
+# ------------------------------------------------------------ authoring (phase 2)
+
+
+def post(client: TestClient, path: str, payload: object, *, headers: dict[str, str] | None = None):
+    return client.post(path, json=payload, headers=CSRF if headers is None else headers)
+
+
+def test_create_an_item_under_a_parent(client: TestClient, agent: Service) -> None:
+    seed(agent)
+    response = post(
+        client,
+        "/api/items",
+        {"type": "spec", "parent_id": "REQ-002", "title": "Reset flow", "body": "Email token."},
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["item"]["id"] == "SPEC-002" and body["item"]["status"] == "draft"
+    assert body["item"]["parent"] == "REQ-002" and body["item"]["body"] == "Email token."
+    assert agent.get_item("SPEC-002").title == "Reset flow"
+    assert agent.get_activity(item_id="SPEC-002").entries[0].actor == "human"
+
+
+@pytest.mark.parametrize(
+    ("payload", "code", "status"),
+    [
+        ({"type": "banana", "title": "x"}, "VALIDATION_ERROR", 400),
+        ({"title": "x"}, "VALIDATION_ERROR", 400),
+        ({"type": "req", "title": "", "parent_id": "FEAT-001"}, "VALIDATION_ERROR", 400),
+        ({"type": "req", "title": "x"}, "INVALID_PARENT", 409),  # A requirement needs a parent.
+        ({"type": "req", "title": "x", "parent_id": "EPIC-001"}, "INVALID_PARENT", 409),
+        ({"type": "req", "title": "x", "parent_id": "FEAT-099"}, "NOT_FOUND", 404),
+        ({"type": "epic", "title": "x" * 201}, "VALIDATION_ERROR", 400),
+        ({"type": "epic", "title": "x", "body": "y" * 100_001}, "VALIDATION_ERROR", 400),
+        ({"type": "epic", "title": 5}, "VALIDATION_ERROR", 400),
+    ],
+)
+def test_create_rejects_bad_input(
+    client: TestClient, agent: Service, payload: dict[str, object], code: str, status: int
+) -> None:
+    seed(agent)
+    before = len(agent.list_items())
+    response = post(client, "/api/items", payload)
+    assert (response.status_code, response.json()["error"]["code"]) == (status, code)
+    assert len(agent.list_items()) == before
+
+
+def test_edit_title_and_body_with_the_current_revision(client: TestClient, agent: Service) -> None:
+    seed(agent)
+    revision = agent.get_item("REQ-002").revision
+    response = client.patch(
+        "/api/items/REQ-002",
+        json={"expected_revision": revision, "title": "Password reset v2", "body": "New body"},
+        headers=CSRF,
+    )
+    assert response.status_code == 200
+    item = response.json()["item"]
+    assert item["title"] == "Password reset v2" and item["body"] == "New body"
+    assert item["revision"] != revision
+    assert agent.get_activity(item_id="REQ-002").entries[0].details["fields"] == ["body", "title"]
+
+
+def test_editing_a_reviewed_item_returns_it_to_review_and_stales_dependents(
+    client: TestClient, agent: Service
+) -> None:
+    seed(agent)
+    human = Service(agent._storage, Actor.HUMAN)  # noqa: SLF001
+    for item_id in ("REQ-001", "SPEC-001"):
+        if agent.get_item(item_id).status is Status.DRAFT:
+            agent.propose_item(item_id)
+        human.approve_item(item_id)
+
+    impact = client.get("/api/items/REQ-001/impact").json()
+    assert impact == {
+        "item_id": "REQ-001",
+        "status_after_edit": "proposed",
+        "returns_to_review": True,
+        "would_become_stale": ["SPEC-001"],
+    }
+    revision = agent.get_item("REQ-001").revision
+    client.patch(
+        "/api/items/REQ-001", json={"expected_revision": revision, "title": "Changed"}, headers=CSRF
+    )
+    assert agent.get_item("REQ-001").status is Status.PROPOSED
+    assert agent.get_item("SPEC-001").status is Status.STALE  # Exactly what the preview said.
+
+
+def test_a_stale_revision_is_a_409_with_the_current_one(
+    client: TestClient, agent: Service
+) -> None:
+    seed(agent)
+    old = agent.get_item("REQ-002").revision
+    agent.update_item("REQ-002", {"title": "Edited elsewhere"}, old)
+    response = client.patch(
+        "/api/items/REQ-002", json={"expected_revision": old, "title": "Mine"}, headers=CSRF
+    )
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert error["code"] == "REVISION_CONFLICT"
+    assert error["details"]["current_revision"] == agent.get_item("REQ-002").revision
+    assert agent.get_item("REQ-002").title == "Edited elsewhere"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [{}, {"expected_revision": "abc"}, {"title": "no revision"}, {"expected_revision": 5}],
+)
+def test_edit_requires_a_revision_and_something_to_change(
+    client: TestClient, agent: Service, payload: dict[str, object]
+) -> None:
+    seed(agent)
+    response = client.patch("/api/items/REQ-002", json=payload, headers=CSRF)
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_edit_cannot_change_managed_fields(client: TestClient, agent: Service) -> None:
+    seed(agent)
+    revision = agent.get_item("REQ-002").revision
+    response = client.patch(
+        "/api/items/REQ-002",
+        json={"expected_revision": revision, "status": "approved", "parent": "FEAT-009"},
+        headers=CSRF,
+    )
+    assert response.status_code == 400  # Only title and body are accepted; the rest is ignored.
+    assert agent.get_item("REQ-002").status is Status.DRAFT
+
+
+def test_report_a_verification_result(client: TestClient, agent: Service) -> None:
+    seed(agent)
+    response = post(
+        client,
+        "/api/items/VER-001/result",
+        {"result": "pass", "evidence": "Checked by hand on staging.", "run_ref": "manual-1"},
+    )
+    assert response.status_code == 200
+    item = response.json()["item"]
+    assert (item["result"], item["evidence"], item["run_ref"]) == (
+        "pass",
+        "Checked by hand on staging.",
+        "manual-1",
+    )
+    assert agent.get_activity(item_id="VER-001").entries[0].actor == "human"
+
+
+@pytest.mark.parametrize(
+    ("path", "payload", "status"),
+    [
+        ("/api/items/VER-001/result", {"result": "maybe"}, 400),
+        ("/api/items/VER-001/result", {}, 400),
+        ("/api/items/VER-001/result", {"result": "pass", "evidence": "x" * 20_001}, 400),
+        ("/api/items/REQ-001/result", {"result": "pass"}, 400),  # Not a verification.
+        ("/api/items/VER-099/result", {"result": "pass"}, 404),
+    ],
+)
+def test_report_result_rejects_bad_input(
+    client: TestClient, agent: Service, path: str, payload: dict[str, object], status: int
+) -> None:
+    seed(agent)
+    assert post(client, path, payload).status_code == status
+    assert agent.get_item("VER-001").result is None
+
+
+def test_request_changes_sends_the_proposal_back_with_the_comment(
+    client: TestClient, agent: Service
+) -> None:
+    seed(agent)  # REQ-001 is proposed.
+    response = post(client, "/api/items/REQ-001/request-changes", {"comment": "Add a timeout."})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["item"]["status"] == "draft"
+    assert [a["slug"] for a in body["actions"]] == ["propose"]
+    latest = body["history"]["entries"][0]
+    assert latest["action"] == "request_changes"
+    assert latest["details"]["comment"] == "Add a timeout."
+
+
+@pytest.mark.parametrize(
+    ("item_id", "payload", "status"),
+    [
+        ("REQ-001", {}, 400),
+        ("REQ-001", {"comment": "   "}, 400),
+        ("REQ-001", {"comment": "x" * 2001}, 400),
+        ("REQ-002", {"comment": "It is a draft."}, 409),  # Only proposals can be sent back.
+        ("REQ-099", {"comment": "Missing."}, 404),
+    ],
+)
+def test_request_changes_rejects_bad_input(
+    client: TestClient, agent: Service, item_id: str, payload: dict[str, object], status: int
+) -> None:
+    seed(agent)
+    response = post(client, f"/api/items/{item_id}/request-changes", payload)
+    assert response.status_code == status
+    assert agent.get_item("REQ-001").status is Status.PROPOSED
+
+
+def test_the_generic_action_endpoint_does_not_accept_request_changes(
+    client: TestClient, agent: Service
+) -> None:
+    seed(agent)
+    assert act(client, "REQ-001", "request-changes").status_code == 404
+    assert agent.get_item("REQ-001").status is Status.PROPOSED
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "payload"),
+    [
+        ("POST", "/api/items", {"type": "epic", "title": "x"}),
+        ("PATCH", "/api/items/REQ-002", {"expected_revision": "x", "title": "x"}),
+        ("POST", "/api/items/VER-001/result", {"result": "pass"}),
+        ("POST", "/api/items/REQ-001/request-changes", {"comment": "x"}),
+    ],
+)
+def test_every_new_write_endpoint_requires_the_csrf_token(
+    client: TestClient, agent: Service, method: str, path: str, payload: dict[str, object]
+) -> None:
+    seed(agent)
+    before = agent.change_version()
+    for headers in ({}, {"X-CSRF-Token": "wrong"}):
+        response = client.request(method, path, json=payload, headers=headers)
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "CSRF_INVALID"
+    assert agent.change_version() == before  # Nothing was written.
+
+
+def test_bodies_must_be_json_objects(client: TestClient, agent: Service) -> None:
+    seed(agent)
+    for content in (b"not json", b"[]", b'"text"', b""):
+        response = client.post(
+            "/api/items", content=content, headers={**CSRF, "Content-Type": "application/json"}
+        )
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_write_endpoints_reject_foreign_hosts(
+    storage: Storage, agent: Service, static_dir: Path
+) -> None:
+    seed(agent)
+    app = create_app(storage, csrf_token=TOKEN, static_dir=static_dir)
+    rebinding = TestClient(app, base_url="http://evil.example", follow_redirects=False)
+    response = rebinding.post("/api/items", json={"type": "epic", "title": "x"}, headers=CSRF)
+    assert response.status_code == 400
+    assert agent.get_item("EPIC-001").title == "Authentication"  # No new epic.
+    assert len(agent.list_items(item_type=ItemType.EPIC)) == 1
 
 
 # --------------------------------------------------------------------- actions

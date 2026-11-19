@@ -304,6 +304,73 @@ def test_overview_coverage(human: Service) -> None:
     assert overview.gaps > 0 and overview.stale == 0
 
 
+# ---------------------------------------------- request changes, edit impact
+
+
+def test_a_human_can_send_a_proposal_back_with_a_comment(human: Service, agent: Service) -> None:
+    req = build_chain(human)["req"]
+    agent.propose_item(req.id)
+
+    returned = human.request_changes(req.id, "  Split this into two requirements.  ")
+    assert returned.status is Status.DRAFT
+
+    entry = human.get_activity(item_id=req.id).entries[0]
+    assert (entry.action, entry.actor) == ("request_changes", "human")
+    assert entry.details["comment"] == "Split this into two requirements."  # Trimmed.
+    assert entry.details["from_status"] == "proposed" and entry.details["to_status"] == "draft"
+
+    # The author can propose again after fixing it.
+    agent.propose_item(req.id)
+    assert human.get_item(req.id).status is Status.PROPOSED
+
+
+def test_an_agent_cannot_request_changes(human: Service, agent: Service) -> None:
+    req = build_chain(human)["req"]
+    agent.propose_item(req.id)
+    with pytest.raises(ForbiddenForAgentError):
+        agent.request_changes(req.id, "Nope")
+    assert status_of(human, req.id) is Status.PROPOSED
+
+
+def test_requesting_changes_needs_a_real_comment_and_a_proposed_item(human: Service) -> None:
+    req = build_chain(human)["req"]
+    with pytest.raises(InvalidTransitionError):
+        human.request_changes(req.id, "Too early: it is still a draft.")
+    human.propose_item(req.id)
+    for bad in ("", "   \n "):
+        with pytest.raises(ValidationFailedError) as exc:
+            human.request_changes(req.id, bad)
+        assert exc.value.details["field"] == "comment"
+    with pytest.raises(ValidationFailedError):
+        human.request_changes(req.id, "x" * 2001)
+    assert status_of(human, req.id) is Status.PROPOSED  # None of the failures changed anything.
+
+
+def test_edit_impact_lists_what_would_become_stale(human: Service) -> None:
+    chain = build_chain(human)
+    approve(human, chain["req"].id)
+    approve(human, chain["spec"].id)  # The verification stays a draft.
+
+    impact = human.edit_impact("REQ-001")
+    assert impact.returns_to_review and impact.status_after_edit is Status.PROPOSED
+    assert impact.would_become_stale == ["SPEC-001"]  # Drafts are never staled.
+
+
+def test_edit_impact_is_empty_for_unreviewed_items_and_changes_nothing(human: Service) -> None:
+    chain = build_chain(human)
+    human.propose_item(chain["req"].id)
+    approve(human, chain["spec"].id)
+    before = human.get_item("SPEC-001").revision
+
+    proposed = human.edit_impact("REQ-001")
+    assert not proposed.returns_to_review and proposed.would_become_stale == []
+    assert human.edit_impact("VER-001").would_become_stale == []
+    assert human.get_item("SPEC-001").revision == before  # A preview never writes.
+
+    with pytest.raises(NotFoundError):
+        human.edit_impact("REQ-099")
+
+
 # ------------------------------------------- activity, stale reasons, version
 
 

@@ -18,6 +18,8 @@ TRANSITIONS: dict[tuple[Status, Status], frozenset[Actor]] = {
     # Proposal and review.
     (Status.DRAFT, Status.PROPOSED): _HUMAN_OR_AGENT,
     (Status.PROPOSED, Status.APPROVED): _HUMAN_ONLY,
+    # A reviewer sends a proposal back to its author with a comment.
+    (Status.PROPOSED, Status.DRAFT): _HUMAN_ONLY,
     # Delivery.
     (Status.APPROVED, Status.IMPLEMENTED): _HUMAN_OR_AGENT,
     # Derived: all verifications of an item passed.

@@ -136,6 +136,20 @@ class StaleReason(BaseModel):
     ts: str | None = None
 
 
+class EditImpact(BaseModel):
+    """What editing an item would set off, so a person can decide before saving."""
+
+    item_id: str
+    status_after_edit: Status
+    returns_to_review: bool
+    """True when the edit sends the item itself back to ``proposed``."""
+    would_become_stale: list[str]
+    """Dependents (specs, verifications...) that would be marked ``stale``."""
+
+
+MAX_COMMENT_LENGTH = 2000
+
+
 class Service:
     """Business operations on the traceability graph, bound to one actor."""
 
@@ -280,6 +294,27 @@ class Service:
             for item in self.list_items(status=Status.STALE)
         }
 
+    def edit_impact(self, item_id: str) -> EditImpact:
+        """Preview the consequences of editing an item without changing anything."""
+        item = self._require(item_id)
+        after = status_after_edit(item.status)
+        stale: list[str] = []
+        if item.status in _REVIEWED:
+            graph = Graph(self._storage.all())
+            affected = [
+                dependent
+                for dependent_id in graph.dependents(item_id)
+                if (dependent := graph.get(dependent_id)) is not None
+                and dependent.status in _STALEABLE
+            ]
+            stale = [d.id for d in sorted(affected, key=_sort_key)]
+        return EditImpact(
+            item_id=item_id,
+            status_after_edit=after,
+            returns_to_review=after is not item.status,
+            would_become_stale=stale,
+        )
+
     def change_version(self) -> int:
         """Grows with every change to the workspace; cheap to poll."""
         return self._storage.log_count()
@@ -351,6 +386,27 @@ class Service:
     def approve_item(self, item_id: str) -> Item:
         """Approve a proposed item. Reserved for human actors."""
         return self._transition(item_id, Status.APPROVED, "approve_item")
+
+    @_atomic
+    def request_changes(self, item_id: str, comment: str) -> Item:
+        """Send a proposed item back to ``draft`` with a reviewer's comment (humans only).
+
+        The comment is stored in the audit log, where the author reads it through the item's
+        history.
+        """
+        text = comment.strip()
+        if not text:
+            raise ValidationFailedError(
+                "A comment is required to request changes.",
+                hint="Say what should change so the author can act on it.",
+                field="comment",
+            )
+        if len(text) > MAX_COMMENT_LENGTH:
+            raise ValidationFailedError(
+                f"The comment is too long (maximum {MAX_COMMENT_LENGTH} characters).",
+                field="comment",
+            )
+        return self._transition(item_id, Status.DRAFT, "request_changes", comment=text)
 
     @_atomic
     def mark_implemented(self, item_id: str, evidence: str = "") -> Item:

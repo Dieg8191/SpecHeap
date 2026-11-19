@@ -22,6 +22,7 @@ from specheap.core.models import Actor, Status
         (Status.DRAFT, Status.PROPOSED, Actor.AGENT),
         (Status.DRAFT, Status.PROPOSED, Actor.HUMAN),
         (Status.PROPOSED, Status.APPROVED, Actor.HUMAN),
+        (Status.PROPOSED, Status.DRAFT, Actor.HUMAN),
         (Status.APPROVED, Status.IMPLEMENTED, Actor.AGENT),
         (Status.APPROVED, Status.IMPLEMENTED, Actor.HUMAN),
         (Status.IMPLEMENTED, Status.VERIFIED, Actor.SYSTEM),
@@ -39,6 +40,12 @@ def test_agent_cannot_approve() -> None:
         check_transition(Status.PROPOSED, Status.APPROVED, Actor.AGENT)
     assert exc.value.code == "FORBIDDEN_FOR_AGENT"
     assert exc.value.hint
+
+
+def test_agent_cannot_send_a_proposal_back() -> None:
+    """Requesting changes is a reviewer's act, like approving."""
+    with pytest.raises(ForbiddenForAgentError):
+        check_transition(Status.PROPOSED, Status.DRAFT, Actor.AGENT)
 
 
 def test_agent_cannot_clear_stale_by_approving() -> None:
