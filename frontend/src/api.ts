@@ -1,17 +1,29 @@
-import type { Actor, ActivityPage, Dashboard, ItemDetail, NextWork } from './types'
+import type {
+  Actor,
+  ActivityPage,
+  Dashboard,
+  EditImpact,
+  ItemDetail,
+  ItemType,
+  NextWork,
+  VerificationResult,
+} from './types'
 
 /** An error returned by the API, using the same codes as the Python core. */
 export class ApiError extends Error {
   readonly code: string
   readonly hint?: string
   readonly status: number
+  /** Extra data the server attached, such as `current_revision` on a revision conflict. */
+  readonly details?: Record<string, unknown>
 
-  constructor(code: string, message: string, status: number, hint?: string) {
+  constructor(code: string, message: string, status: number, hint?: string, details?: Record<string, unknown>) {
     super(message)
     this.name = 'ApiError'
     this.code = code
     this.status = status
     this.hint = hint
+    this.details = details
   }
 }
 
@@ -29,12 +41,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   const body: unknown = await response.json().catch(() => null)
   if (!response.ok) {
-    const error = (body as { error?: { code?: string; message?: string; hint?: string } } | null)?.error
+    const error = (body as { error?: { code?: string; message?: string; hint?: string; details?: Record<string, unknown> } } | null)?.error
     throw new ApiError(
       error?.code ?? 'HTTP_ERROR',
       error?.message ?? (response.statusText || `Request failed (${response.status})`),
       response.status,
       error?.hint,
+      error?.details,
     )
   }
   return body as T
@@ -49,16 +62,44 @@ function getCsrfToken(refresh = false): Promise<string> {
   return csrfToken
 }
 
-async function post<T>(path: string): Promise<T> {
-  const send = async (refresh: boolean) =>
-    request<T>(path, { method: 'POST', headers: { 'X-CSRF-Token': await getCsrfToken(refresh) } })
+/** A state-changing request: carries the CSRF token and an optional JSON body. */
+async function send<T>(method: 'POST' | 'PATCH', path: string, body?: unknown): Promise<T> {
+  const attempt = async (refresh: boolean) =>
+    request<T>(path, {
+      method,
+      headers: {
+        'X-CSRF-Token': await getCsrfToken(refresh),
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
   try {
-    return await send(false)
+    return await attempt(false)
   } catch (error) {
     // The server may have restarted and issued a new token: retry once with a fresh one.
-    if (error instanceof ApiError && error.code === 'CSRF_INVALID') return send(true)
+    if (error instanceof ApiError && error.code === 'CSRF_INVALID') return attempt(true)
     throw error
   }
+}
+
+export interface NewItem {
+  type: ItemType
+  parent_id?: string
+  title: string
+  body?: string
+}
+
+export interface ItemEdit {
+  /** The revision the edit is based on; the server rejects it if the item has changed since. */
+  expected_revision: string
+  title?: string
+  body?: string
+}
+
+export interface VerificationReport {
+  result: VerificationResult
+  evidence?: string
+  run_ref?: string
 }
 
 export interface ActivityQuery {
@@ -88,5 +129,13 @@ export const api = {
   nextWork: (limit = 50) => request<NextWork>(`/api/next-work${queryString({ limit })}`),
   item: (id: string) => request<ItemDetail>(`/api/items/${encodeURIComponent(id)}`),
   runAction: (id: string, action: string) =>
-    post<ItemDetail>(`/api/items/${encodeURIComponent(id)}/actions/${encodeURIComponent(action)}`),
+    send<ItemDetail>('POST', `/api/items/${encodeURIComponent(id)}/actions/${encodeURIComponent(action)}`),
+  /** What editing this item would send back to review and mark stale. Changes nothing. */
+  impact: (id: string) => request<EditImpact>(`/api/items/${encodeURIComponent(id)}/impact`),
+  createItem: (input: NewItem) => send<ItemDetail>('POST', '/api/items', input),
+  updateItem: (id: string, edit: ItemEdit) => send<ItemDetail>('PATCH', `/api/items/${encodeURIComponent(id)}`, edit),
+  reportResult: (id: string, report: VerificationReport) =>
+    send<ItemDetail>('POST', `/api/items/${encodeURIComponent(id)}/result`, report),
+  requestChanges: (id: string, comment: string) =>
+    send<ItemDetail>('POST', `/api/items/${encodeURIComponent(id)}/request-changes`, { comment }),
 }

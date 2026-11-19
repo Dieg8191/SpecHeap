@@ -33,6 +33,10 @@ export function describeEntry(entry: ActivityEntry): DescribedEntry {
       return { text: 'proposed for review', detail: transition(d) }
     case 'approve_item':
       return { text: 'approved', detail: transition(d) }
+    case 'request_changes': {
+      const comment = asString(d.comment)
+      return { text: 'requested changes', detail: comment ? (comment.length > 140 ? `${comment.slice(0, 137)}…` : comment) : undefined }
+    }
     case 'mark_implemented':
       return { text: 'marked as implemented', detail: asString(d.evidence) ?? transition(d) }
     case 'link_items':

@@ -38,6 +38,15 @@ describe('describeEntry', () => {
     })
   })
 
+  it('shows the reviewer comment when changes are requested, shortened if long', () => {
+    const short = makeEntry('request_changes', { actor: 'human', details: { comment: 'Add a timeout.' } })
+    expect(describeEntry(short)).toEqual({ text: 'requested changes', detail: 'Add a timeout.' })
+    const long = describeEntry(makeEntry('request_changes', { details: { comment: 'x'.repeat(300) } }))
+    expect(long.detail).toHaveLength(138)
+    expect(long.detail?.endsWith('…')).toBe(true)
+    expect(describeEntry(makeEntry('request_changes')).detail).toBeUndefined()
+  })
+
   it('describes links and falls back to a readable action name', () => {
     expect(describeEntry(makeEntry('link_items', { details: { relation: 'verifies', to: 'SPEC-001' } })).detail).toBe('verifies SPEC-001')
     expect(describeEntry(makeEntry('something_new')).text).toBe('something new')

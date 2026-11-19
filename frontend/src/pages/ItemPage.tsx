@@ -1,3 +1,6 @@
+import AddIcon from '@mui/icons-material/Add'
+import EditIcon from '@mui/icons-material/Edit'
+import FactCheckIcon from '@mui/icons-material/FactCheck'
 import Alert from '@mui/material/Alert'
 import AlertTitle from '@mui/material/AlertTitle'
 import Box from '@mui/material/Box'
@@ -12,11 +15,15 @@ import StepLabel from '@mui/material/StepLabel'
 import Stepper from '@mui/material/Stepper'
 import Typography from '@mui/material/Typography'
 import { useEffect, useMemo, useState } from 'react'
-import { Link as RouterLink, useParams } from 'react-router-dom'
+import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import type { ApiError } from '../api'
 import ActionButtons from '../components/ActionButtons'
 import ActivityList from '../components/ActivityList'
+import AddChildDialog from '../components/dialogs/AddChildDialog'
+import EditItemDialog from '../components/dialogs/EditItemDialog'
+import ReportResultDialog from '../components/dialogs/ReportResultDialog'
+import RequestChangesDialog from '../components/dialogs/RequestChangesDialog'
 import EmptyState from '../components/EmptyState'
 import ErrorAlert from '../components/ErrorAlert'
 import ItemRows, { ItemLink } from '../components/ItemRow'
@@ -27,6 +34,8 @@ import StaleReasonText from '../components/StaleReasonText'
 import StatusChip from '../components/StatusChip'
 import TypeIcon from '../components/TypeIcon'
 import { useApi } from '../hooks/useApi'
+import { CHILD_LABEL, CHILD_TYPES, pendingFeedback } from '../lib/authoring'
+import { relativeTime } from '../lib/activity'
 import { TYPE_LABEL, lifecycleFor } from '../lib/meta'
 import { MONO } from '../theme'
 import type { Item, ItemDetail, StaleReason } from '../types'
@@ -137,8 +146,21 @@ function VerificationOutcome({ item }: { item: Item }) {
 
 function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail: ItemDetail) => void }) {
   const { refresh } = useWorkspace()
+  const navigate = useNavigate()
   const [actionError, setActionError] = useState<ApiError | null>(null)
+  const [dialog, setDialog] = useState<'edit' | 'add' | 'result' | 'changes' | null>(null)
   const { item, ancestors, children, downstream, targets, actions, stale_reason: staleReason, history } = detail
+
+  // After a dialog succeeds the page shows the server's fresh view and the workspace reloads.
+  function applied(next: ItemDetail) {
+    setActionError(null)
+    onChange(next)
+    void refresh()
+  }
+  const feedback = pendingFeedback(item, history.entries)
+  const childTypes = CHILD_TYPES[item.type]
+  const needsInput = actions.filter((action) => action.needs_input)
+  const simpleActions = actions.filter((action) => !action.needs_input)
 
   useEffect(() => {
     document.title = `${item.id} · SpecHeap`
@@ -191,19 +213,38 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
             </Typography>
           </Box>
         </Stack>
-        {actions.length > 0 && (
-          <ActionButtons
-            itemId={item.id}
-            actions={actions}
-            onDone={(next) => {
-              setActionError(null)
-              onChange(next)
-              void refresh()
-            }}
-            onError={setActionError}
-          />
-        )}
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+          {simpleActions.length > 0 && <ActionButtons itemId={item.id} actions={simpleActions} onDone={applied} onError={setActionError} />}
+          {needsInput.map((action) => (
+            <Button key={action.slug} variant="outlined" onClick={() => setDialog('changes')}>
+              {action.label}
+            </Button>
+          ))}
+          {item.type === 'verification' && (
+            <Button variant="outlined" startIcon={<FactCheckIcon />} onClick={() => setDialog('result')}>
+              {item.result ? 'Update result' : 'Report result'}
+            </Button>
+          )}
+          {childTypes.length > 0 && (
+            <Button variant="outlined" startIcon={<AddIcon />} onClick={() => setDialog('add')}>
+              Add {childTypes.map((type) => CHILD_LABEL[type]).join(' / ')}
+            </Button>
+          )}
+          <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setDialog('edit')}>
+            Edit
+          </Button>
+        </Stack>
       </Stack>
+
+      {feedback && (
+        <Alert severity="info">
+          <AlertTitle>Changes requested</AlertTitle>
+          <Box sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{feedback.comment}</Box>
+          <Typography variant="caption" color="text.secondary">
+            {feedback.actor === 'human' ? 'A reviewer' : feedback.actor} · {relativeTime(feedback.ts)}. Fix it and propose it again.
+          </Typography>
+        </Alert>
+      )}
 
       <Lifecycle item={item} reason={staleReason} />
 
@@ -255,6 +296,20 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
 
         <Details item={item} targets={targets} />
       </Box>
+
+      {dialog === 'edit' && <EditItemDialog item={item} onClose={() => setDialog(null)} onSaved={applied} />}
+      {dialog === 'result' && <ReportResultDialog item={item} onClose={() => setDialog(null)} onSaved={applied} />}
+      {dialog === 'changes' && <RequestChangesDialog item={item} onClose={() => setDialog(null)} onDone={applied} />}
+      {dialog === 'add' && (
+        <AddChildDialog
+          parent={item}
+          onClose={() => setDialog(null)}
+          onCreated={(created) => {
+            void refresh()
+            navigate(`/items/${created.item.id}`)
+          }}
+        />
+      )}
     </Stack>
   )
 }

@@ -50,6 +50,7 @@ Ejemplo de configuración en un cliente:
 | `get_item` | `id` | Ítem completo, `revision` y enlaces directos |
 | `get_context` | `id`, `depth?` | **Tool principal.** Ancestros hasta el Epic más descendientes (reqs, specs, verificaciones) con su estado, en un solo paquete |
 | `trace` | `id`, `direction: up\|down\|both` | Cadena de trazabilidad Epic → … → Verificación |
+| `get_history` | `item_id`, `limit?` | Cambios recientes del ítem y de lo que causó, del más nuevo al más antiguo. Aquí lee el agente el comentario cuando un revisor devuelve un ítem a `draft` (entrada `request_changes`) |
 | `list_gaps` | `scope_id?`, `kinds?` | Reqs sin spec, reqs sin verificación, specs sin verificación, ítems `stale`, verificaciones fallidas |
 | `next_work` | `limit?` | Ítems `approved` listos para implementar, ordenados por dependencias |
 
@@ -77,6 +78,7 @@ Estados: `draft → proposed → approved → implemented → verified`, más `s
 | crear → `draft` | ✅ | ✅ |
 | `draft → proposed` | ✅ | ✅ |
 | `proposed → approved` | ❌ | ✅ |
+| `proposed → draft` (pedir cambios, con comentario) | ❌ | ✅ |
 | `approved → implemented` | ✅ | ✅ |
 | `→ verified` | derivado | derivado |
 | limpiar `stale` | ❌ (solo editando, lo que reenvía a `proposed`) | ✅ |

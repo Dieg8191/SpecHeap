@@ -78,6 +78,18 @@ export interface ActionView {
   slug: string
   label: string
   style: 'primary' | 'secondary'
+  /** The UI must ask for a comment first and call a dedicated endpoint. */
+  needs_input: boolean
+}
+
+/** What editing an item would set off, so a person can decide before saving. */
+export interface EditImpact {
+  item_id: string
+  status_after_edit: Status
+  /** The edit sends the item itself back to review. */
+  returns_to_review: boolean
+  /** Dependents that would be marked stale. */
+  would_become_stale: string[]
 }
 
 export interface ItemDetail {

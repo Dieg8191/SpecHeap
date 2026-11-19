@@ -25,7 +25,11 @@ export function useHotkeys(handlers: Record<string, Handler>, enabled = true): v
       if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return
       if (isTypingTarget(event.target)) return
       const handler = latest.current[event.key]
-      if (handler) handler(event)
+      if (!handler) return
+      handler(event)
+      // A shortcut may open a dialog that focuses a text field during this very keystroke; without
+      // this the key would also be typed into that field.
+      event.preventDefault()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)

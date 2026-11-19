@@ -28,7 +28,7 @@ import type { ActionView } from '../types'
 import { useWorkspace, useWorkspaceData } from '../workspace'
 
 // Items awaiting review can only be approved; the server enforces the lifecycle rules.
-const APPROVE: ActionView = { slug: 'approve', label: 'Approve', style: 'primary' }
+const APPROVE: ActionView = { slug: 'approve', label: 'Approve', style: 'primary', needs_input: false }
 const PREVIEW = 5
 
 function plural(count: number, word: string): string {

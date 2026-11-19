@@ -61,6 +61,7 @@ draft ──▶ proposed ──▶ approved ──▶ implemented ──▶ veri
 | create → `draft` | ✅ | ✅ | |
 | `draft` → `proposed` | ✅ | ✅ | |
 | `proposed` → `approved` | ✅ | ❌ | |
+| `proposed` → `draft` (request changes, with a comment) | ✅ | ❌ | |
 | `stale` → `approved` | ✅ | ❌ | |
 | `approved` → `implemented` | ✅ | ✅ | |
 | `implemented` → `verified` | | | ✅ derived |
@@ -125,10 +126,12 @@ the read tools.
 | `get_item` | `propose_item`: ask for human review |
 | `get_context`: an item with its ancestors and descendants (the best first call) | `link_items` / `unlink_items` |
 | `trace`: up to the epic, down to the proofs | `mark_implemented` |
-| `list_gaps` | `report_verification`: pass, fail or skipped, with evidence |
+| `get_history`: recent changes to an item, including a reviewer's comment | `report_verification`: pass, fail or skipped, with evidence |
+| `list_gaps` | |
 | `next_work`: approved items ready to build | |
 
-There is no approval tool. The server also offers resources (`specheap://overview`,
+There is no approval tool. When a reviewer sends an item back, it returns to `draft`; the agent
+reads the comment with `get_history`, revises the item and proposes it again. The server also offers resources (`specheap://overview`,
 `specheap://{type}/{id}`, `specheap://feature/{id}/context`) and four guided prompts:
 `decompose_feature`, `draft_specs`, `plan_verifications` and `review_gaps`.
 
@@ -154,12 +157,25 @@ Errors are structured (`code`, `message`, `hint`) so an agent can recover on its
 Item pages show the lifecycle stepper, highlighted EARS requirements, verification results with
 their evidence, the item's history and the actions you may take. Light and dark themes.
 
+**You can author, not only review.** From an item page you can:
+
+- **Edit** its title and description. Before saving, the dialog tells you what the edit sets off:
+  *"This verified item becomes proposed and needs approval again. It also marks 4 dependents as
+  stale"*, listing them. If an agent changed the item while you were editing, you see their
+  version and must explicitly choose to overwrite it.
+- **Add** a child (a feature under an epic, a requirement under a feature, and so on). It is
+  created as a draft.
+- **Report a result** for a verification, for example a manual check, with its evidence. When all
+  verifications of an implemented requirement pass, it becomes `verified` by itself.
+- **Request changes** on a proposal (in Review, press `r`): it goes back to `draft` with your
+  comment, which the author, human or agent, sees on the item and in its history.
+
 **It updates by itself.** The page checks for changes every few seconds (a tiny request, paused
 while the tab is hidden), so what an agent proposes over MCP appears in your queue without
 reloading. The green *Live* dot turns amber if the server cannot be reached.
 
 **Keyboard.** `Ctrl+K` (or `/`) opens a search that jumps to any page or item; typing `req9` goes
-straight to `REQ-009`. In Review: `j` / `k` move, `a` approves, `x` selects, `o` opens the item.
+straight to `REQ-009`. In Review: `j` / `k` move, `a` approves, `r` requests changes, `x` selects, `o` opens the item.
 
 The UI can approve specs and has no login, so it is built for local use: it binds to loopback,
 validates the `Host` header, requires a CSRF token for every action and sends a strict
@@ -240,7 +256,8 @@ the CLI.
 - Not published to PyPI, so `uvx specheap` does not work yet; there is no CI.
 - The MCP server has been exercised through the SDK client but not yet through an interactive
   agent such as Claude Code. That is the next validation step.
-- The UI reviews and approves but does not create or edit items; agents do that over MCP.
+- The UI cannot delete items, link or unlink them, or change an item's parent; those are only
+  available to agents over MCP.
 - No authentication or multi-user hosting. The web UI is local-only by design for now.
 
 **Planned:** item history and diffs (an `item_versions` table, see

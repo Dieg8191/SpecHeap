@@ -18,6 +18,7 @@ import { api, toApiError } from '../api'
 import type { ApiError } from '../api'
 import ActivityList from '../components/ActivityList'
 import EmptyState from '../components/EmptyState'
+import RequestChangesDialog from '../components/dialogs/RequestChangesDialog'
 import ErrorAlert from '../components/ErrorAlert'
 import ItemRows from '../components/ItemRow'
 import RichText from '../components/RichText'
@@ -51,7 +52,17 @@ function Kbd({ children }: { children: string }) {
   )
 }
 
-function Detail({ detail, busy, onApprove }: { detail: ItemDetail; busy: boolean; onApprove: () => void }) {
+function Detail({
+  detail,
+  busy,
+  onApprove,
+  onRequestChanges,
+}: {
+  detail: ItemDetail
+  busy: boolean
+  onApprove: () => void
+  onRequestChanges: () => void
+}) {
   const { item } = detail
   const titles = useMemo(
     () => new Map([[item.id, item.title], ...[...detail.children, ...detail.downstream].map((i): [string, string] => [i.id, i.title])]),
@@ -61,6 +72,7 @@ function Detail({ detail, busy, onApprove }: { detail: ItemDetail; busy: boolean
     (candidate, index, all) => candidate.type === 'verification' && all.findIndex((o) => o.id === candidate.id) === index,
   )
   const canApprove = detail.actions.some((action) => action.slug === 'approve')
+  const canRequestChanges = detail.actions.some((action) => action.slug === 'request-changes')
 
   return (
     <Stack spacing={2.5}>
@@ -92,6 +104,11 @@ function Detail({ detail, busy, onApprove }: { detail: ItemDetail; busy: boolean
           {canApprove && (
             <Button variant="contained" onClick={onApprove} disabled={busy}>
               Approve <Kbd>A</Kbd>
+            </Button>
+          )}
+          {canRequestChanges && (
+            <Button variant="outlined" onClick={onRequestChanges} disabled={busy}>
+              Request changes <Kbd>R</Kbd>
             </Button>
           )}
           <Button component={RouterLink} to={`/items/${item.id}`} endIcon={<OpenInNew fontSize="small" />}>
@@ -132,6 +149,7 @@ export default function Review() {
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set())
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [failures, setFailures] = useState<Failure[]>([])
+  const [changesFor, setChangesFor] = useState<Item | null>(null)
 
   const queue = useMemo(() => items.filter((i) => i.status === 'proposed' || i.status === 'stale'), [items])
   const counts = useMemo(
@@ -187,6 +205,18 @@ export default function Review() {
     select(failed.length > 0 ? (failed[0]?.id ?? nextId) : nextId)
   }
 
+  /** Only proposals can be sent back; stale items are approved again or edited by their author. */
+  function startRequestChanges() {
+    const item = visible.find((i) => i.id === selectedId)
+    if (item && item.status === 'proposed' && !busy) setChangesFor(item)
+  }
+
+  async function changesSent(item: Item) {
+    const nextId = selectionAfterRemoval(visible, selectedId, new Set([item.id]))
+    await refresh()
+    select(nextId)
+  }
+
   function toggle(id: string) {
     const next = new Set(checkedIds)
     if (!next.delete(id)) next.add(id)
@@ -205,9 +235,11 @@ export default function Review() {
       moveBy(-1)
     },
     a: () => selectedId && void approve([selectedId]),
+    r: startRequestChanges,
     x: () => selectedId && toggle(selectedId),
     o: () => selectedId && navigate(`/items/${selectedId}`),
-  })
+    // Shortcuts must not act on the queue behind an open dialog.
+  }, changesFor === null)
 
   const allChecked = visible.length > 0 && visible.every((i) => checkedIds.has(i.id))
   const someChecked = visible.some((i) => checkedIds.has(i.id))
@@ -321,6 +353,9 @@ export default function Review() {
                 <Kbd>a</Kbd> approve
               </Typography>
               <Typography variant="caption">
+                <Kbd>r</Kbd> request changes
+              </Typography>
+              <Typography variant="caption">
                 <Kbd>x</Kbd> select
               </Typography>
               <Typography variant="caption">
@@ -333,12 +368,21 @@ export default function Review() {
             {detail.error ? (
               <ErrorAlert error={detail.error} />
             ) : detail.data && detail.data.item.id === selectedId ? (
-              <Detail detail={detail.data} busy={busy} onApprove={() => selectedId && void approve([selectedId])} />
+              <Detail
+                detail={detail.data}
+                busy={busy}
+                onApprove={() => selectedId && void approve([selectedId])}
+                onRequestChanges={startRequestChanges}
+              />
             ) : (
               <CircularProgress aria-label="Loading item" />
             )}
           </Box>
         </Box>
+      )}
+
+      {changesFor && (
+        <RequestChangesDialog item={changesFor} onClose={() => setChangesFor(null)} onDone={() => void changesSent(changesFor)} />
       )}
     </>
   )
