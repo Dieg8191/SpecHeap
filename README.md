@@ -116,36 +116,37 @@ specheap serve         # the review UI, in another terminal
 Then open the project in Claude Code. It asks you to approve the project's `specheap` server the
 first time; once approved, the agent can read and write your workspace and you review in the UI.
 
-The file runs `python -m specheap mcp --root .`, so `python` must be the interpreter where
-SpecHeap is installed. If it is not the first `python` on your `PATH` (common on Windows and with
-virtual environments), point `SPECHEAP_PYTHON` at it before starting Claude Code:
+The file simply runs the `specheap` command, so **`specheap` must be on the `PATH` of the
+program that launches it**. Either:
 
-```bash
-export SPECHEAP_PYTHON=/path/to/SpecHeap/.venv/bin/python         # macOS / Linux
-$env:SPECHEAP_PYTHON = "C:\path\to\SpecHeap\.venv\Scripts\python.exe"   # Windows PowerShell
-```
+- activate the virtual environment where you ran `pip install -e .` and start Claude Code from
+  that shell, or
+- install SpecHeap as a standalone tool so the command is always available, from the repository
+  root: `pipx install -e .` (or `uv tool install -e .`).
 
-`${SPECHEAP_PYTHON:-python}` is the variable expansion Claude Code applies to `.mcp.json`:
-the variable if set, otherwise `python`.
+If the server shows as failed to connect, `specheap` is not on that `PATH`: run `specheap
+--version` in the same shell to check.
 
 ### In your own project
 
-Copy the same file to the root of any project (or use an absolute path instead of the variable):
+Copy the same file to the root of any project (the project needs its own `specheap init`):
 
 ```json
 {
   "mcpServers": {
     "specheap": {
-      "command": "/absolute/path/to/.venv/bin/python",
-      "args": ["-m", "specheap", "mcp", "--root", "."]
+      "command": "specheap",
+      "args": ["mcp", "--root", "."]
     }
   }
 }
 ```
 
-On Windows the command is `C:\path\to\.venv\Scripts\python.exe`. Add `--readonly` to expose only
-the read tools. Run `specheap init` in that project first: the server refuses to start without a
-workspace.
+If you would rather not rely on the `PATH`, use the absolute path of the script instead, for
+example `/path/to/SpecHeap/.venv/bin/specheap` (on Windows
+`C:\path\to\SpecHeap\.venv\Scripts\specheap.exe`). Add `"--readonly"` to the arguments to expose
+only the read tools. Run `specheap init` in the project first: the server refuses to start
+without a workspace.
 
 ### What the agent gets
 
