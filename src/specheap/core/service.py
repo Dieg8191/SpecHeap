@@ -15,6 +15,7 @@ from typing import Any, Concatenate, Literal
 from pydantic import BaseModel, ValidationError
 
 from specheap.core.errors import (
+    InvalidParentError,
     NotFoundError,
     ReadonlyModeError,
     RevisionConflictError,
@@ -22,8 +23,10 @@ from specheap.core.errors import (
 )
 from specheap.core.graph import Graph
 from specheap.core.ids import format_id, parse_id
-from specheap.core.lifecycle import check_transition, status_after_edit
+from specheap.core.lifecycle import check_transition, derived_status, status_after_edit
 from specheap.core.models import (
+    LINK_RULES,
+    PARENT_TYPES,
     Actor,
     Item,
     ItemType,
@@ -133,6 +136,8 @@ class StaleReason(BaseModel):
     """The item whose change made this one stale (for ``upstream_change``)."""
     changed_by: str | None = None
     """Who made that change: ``human`` or ``agent``."""
+    change: Literal["edit", "move"] | None = None
+    """What kind of change it was."""
     ts: str | None = None
 
 
@@ -146,6 +151,39 @@ class EditImpact(BaseModel):
     would_become_stale: list[str]
     """Dependents (specs, verifications...) that would be marked ``stale``."""
 
+
+class RemovedLink(BaseModel):
+    """A link a move drops because its target becomes the (implicit) parent."""
+
+    relation: Relation
+    to: str
+
+
+class StatusChange(BaseModel):
+    """A derived status change of another item."""
+
+    id: str
+    from_status: Status
+    to_status: Status
+
+
+class MoveImpact(BaseModel):
+    """What moving an item would set off, so a person can decide before saving."""
+
+    item_id: str
+    from_parent: str | None
+    to_parent: str
+    status_after_move: Status
+    returns_to_review: bool
+    would_become_stale: list[str]
+    removed_links: list[RemovedLink]
+    parent_changes: list[StatusChange]
+    """Old and new parent whose derived status would change."""
+
+
+# Moving one of these changes which items count for a derived status.
+_AFFECTS_PARENTS = frozenset({ItemType.SPEC, ItemType.VERIFICATION})
+_CHANGE_ACTIONS: dict[str, Literal["edit", "move"]] = {"update_item": "edit", "move_item": "move"}
 
 MAX_COMMENT_LENGTH = 2000
 
@@ -301,19 +339,71 @@ class Service:
         stale: list[str] = []
         if item.status in _REVIEWED:
             graph = Graph(self._storage.all())
-            affected = [
-                dependent
-                for dependent_id in graph.dependents(item_id)
-                if (dependent := graph.get(dependent_id)) is not None
-                and dependent.status in _STALEABLE
-            ]
-            stale = [d.id for d in sorted(affected, key=_sort_key)]
+            stale = [d.id for d in _staleable_dependents(graph, item_id)]
         return EditImpact(
             item_id=item_id,
             status_after_edit=after,
             returns_to_review=after is not item.status,
             would_become_stale=stale,
         )
+
+    def link_targets(self, item_id: str, relation: Relation) -> list[Item]:
+        """Items ``item_id`` can still be linked to with ``relation``."""
+        source_type, target_types = _link_rule(relation)
+        source = self._require(item_id)
+        if source.type is not source_type:
+            raise ValidationFailedError(
+                f"A {source.type.value} cannot have '{relation}' links.",
+                hint="satisfies: spec -> req; verifies: verification -> req or spec.",
+                relation=relation,
+            )
+        excluded = {source.parent, *getattr(source, relation)}
+        return sorted(
+            (i for i in self._storage.all() if i.type in target_types and i.id not in excluded),
+            key=_sort_key,
+        )
+
+    def move_targets(self, item_id: str) -> list[Item]:
+        """Items that could become the new parent of ``item_id`` (none for an epic)."""
+        item = self._require(item_id)
+        allowed = PARENT_TYPES[item.type]
+        return sorted(
+            (i for i in self._storage.all() if i.type in allowed and i.id != item.parent),
+            key=_sort_key,
+        )
+
+    def move_impact(self, item_id: str, new_parent_id: str) -> MoveImpact:
+        """Preview the consequences of moving an item without changing anything."""
+        item = self._require(item_id)
+        self._check_new_parent(item, new_parent_id)
+        impact = MoveImpact(
+            item_id=item_id,
+            from_parent=item.parent,
+            to_parent=new_parent_id,
+            status_after_move=item.status,
+            returns_to_review=False,
+            would_become_stale=[],
+            removed_links=[],
+            parent_changes=[],
+        )
+        if new_parent_id == item.parent:
+            return impact
+        moved, impact.removed_links = _moved(item, new_parent_id)
+        graph = Graph([moved if i.id == item_id else i for i in self._storage.all()])
+        impact.status_after_move = moved.status
+        impact.returns_to_review = moved.status is not item.status
+        if item.status in _REVIEWED:
+            impact.would_become_stale = [d.id for d in _staleable_dependents(graph, item_id)]
+        for parent_id in _affected_parents(item, new_parent_id):
+            parent = graph.get(parent_id)
+            if parent is None:
+                continue
+            after = _derived(graph, parent)
+            if after is not parent.status:
+                impact.parent_changes.append(
+                    StatusChange(id=parent_id, from_status=parent.status, to_status=after)
+                )
+        return impact
 
     def change_version(self) -> int:
         """Grows with every change to the workspace; cheap to poll."""
@@ -344,6 +434,8 @@ class Service:
         )
         self._storage.save(item)
         self._audit("create_item", item.id, parent=parent_id)
+        if item_type is ItemType.VERIFICATION and parent_id is not None:
+            self._refresh_verified(parent_id)  # A new verification has not passed yet.
         return item
 
     @_atomic
@@ -355,12 +447,7 @@ class Service:
         """
         self._require_writable()
         item = self._require(item_id)
-        if item.revision != expected_revision:
-            raise RevisionConflictError(
-                f"{item_id} changed since it was read.",
-                hint=f"Re-read the item (current revision: {item.revision}) and retry.",
-                current_revision=item.revision,
-            )
+        self._check_revision(item, expected_revision)
         unknown = set(patch) - EDITABLE_FIELDS
         if unknown:
             raise ValidationFailedError(
@@ -378,6 +465,36 @@ class Service:
         if previous in _REVIEWED:
             self._mark_dependents_stale(item_id)
         return updated
+
+    @_atomic
+    def move_item(self, item_id: str, new_parent_id: str, expected_revision: str) -> Item:
+        """Give an item another parent, keeping its identifier, content and descendants.
+
+        Like an edit, moving a reviewed item sends it back to ``proposed`` and marks its
+        dependents ``stale``. A link to the new parent is dropped (the parent relationship is
+        implicit), and the derived status of both parents is recalculated.
+        """
+        item = self._require(item_id)
+        self._check_revision(item, expected_revision)
+        self._check_new_parent(item, new_parent_id)
+        if new_parent_id == item.parent:
+            return item
+        moved, removed = _moved(item, new_parent_id)
+        self._storage.save(moved)
+        self._audit(
+            "move_item",
+            item_id,
+            from_parent=item.parent,
+            to_parent=new_parent_id,
+            from_status=item.status.value,
+            to_status=moved.status.value,
+            removed_links=[link.model_dump() for link in removed],
+        )
+        if item.status in _REVIEWED:
+            self._mark_dependents_stale(item_id)
+        for parent_id in _affected_parents(item, new_parent_id):
+            self._refresh_verified(parent_id)
+        return self._require(item_id)
 
     def propose_item(self, item_id: str) -> Item:
         """Move an item from ``draft`` to ``proposed`` (requests human review)."""
@@ -478,16 +595,25 @@ class Service:
             return StaleReason(kind="failed_verification", ts=cause.get("ts"))
 
         caused_by = cause.get("caused_by")
-        changed_by = None
+        change: dict[str, Any] = {}
         if isinstance(caused_by, str):
-            edits = [
-                e
-                for e in self._storage.log_entries(involving=caused_by)
-                if e.get("id") == caused_by and e.get("action") == "update_item"
-            ]
-            changed_by = edits[-1].get("actor") if edits else None
+            # The change behind it is the last edit or move logged before the stale entry.
+            related = self._storage.log_entries(involving=caused_by)
+            position = max((i for i, e in enumerate(related) if e == cause), default=len(related))
+            change = next(
+                (
+                    e
+                    for e in reversed(related[:position])
+                    if e.get("id") == caused_by and e.get("action") in _CHANGE_ACTIONS
+                ),
+                {},
+            )
         return StaleReason(
-            kind="upstream_change", caused_by=caused_by, changed_by=changed_by, ts=cause.get("ts")
+            kind="upstream_change",
+            caused_by=caused_by,
+            changed_by=change.get("actor"),
+            change=_CHANGE_ACTIONS.get(str(change.get("action"))),
+            ts=cause.get("ts"),
         )
 
     def _require(self, item_id: str) -> Item:
@@ -500,6 +626,24 @@ class Service:
                 id=item_id,
             )
         return item
+
+    @staticmethod
+    def _check_revision(item: Item, expected_revision: str) -> None:
+        if item.revision != expected_revision:
+            raise RevisionConflictError(
+                f"{item.id} changed since it was read.",
+                hint=f"Re-read the item (current revision: {item.revision}) and retry.",
+                current_revision=item.revision,
+            )
+
+    def _check_new_parent(self, item: Item, new_parent_id: str) -> None:
+        if item.type is ItemType.EPIC:
+            raise InvalidParentError(
+                f"{item.id} is an epic: epics are roots and cannot be moved.",
+                hint="Move the features under it instead.",
+            )
+        validate_parent(item.type, new_parent_id)
+        self._require(new_parent_id)
 
     def _require_writable(self) -> None:
         if self.readonly:
@@ -534,13 +678,10 @@ class Service:
     @_atomic
     def _change_link(self, from_id: str, to_id: str, relation: Relation, *, add: bool) -> Item:
         self._require_writable()
+        source_type, target_types = _link_rule(relation)
         source = self._require(from_id)
         target = self._require(to_id)
-        allowed_sources, allowed_targets = {
-            "satisfies": (ItemType.SPEC, {ItemType.REQ}),
-            "verifies": (ItemType.VERIFICATION, {ItemType.REQ, ItemType.SPEC}),
-        }[relation]
-        if source.type is not allowed_sources or target.type not in allowed_targets:
+        if source.type is not source_type or target.type not in target_types:
             raise ValidationFailedError(
                 f"A '{relation}' link cannot go from a {source.type.value} "
                 f"to a {target.type.value}.",
@@ -554,8 +695,9 @@ class Service:
                     f"{to_id} is already the parent of {from_id}.",
                     hint="The parent link is implicit; no extra link is needed.",
                 )
-            if to_id not in links:
-                links.append(to_id)
+            if to_id in links:
+                return source  # Already linked: nothing changes, nothing to audit.
+            links.append(to_id)
         else:
             if to_id not in links:
                 raise NotFoundError(
@@ -565,33 +707,26 @@ class Service:
             links.remove(to_id)
         self._storage.save(source)
         self._audit("link_items" if add else "unlink_items", from_id, to=to_id, relation=relation)
+        if relation == "verifies":
+            self._refresh_verified(to_id)  # It changes which verifications count for the target.
         return source
 
     def _mark_dependents_stale(self, root_id: str) -> None:
-        graph = Graph(self._storage.all())
-        for dependent_id in sorted(graph.dependents(root_id)):
-            dependent = self._storage.get(dependent_id)
-            if dependent is None or dependent.status not in _STALEABLE:
-                continue
+        for dependent in _staleable_dependents(Graph(self._storage.all()), root_id):
             check_transition(dependent.status, Status.STALE, Actor.SYSTEM)
             dependent.status = Status.STALE
             self._storage.save(dependent)
-            self._audit("mark_stale", dependent_id, actor=Actor.SYSTEM, caused_by=root_id)
+            self._audit("mark_stale", dependent.id, actor=Actor.SYSTEM, caused_by=root_id)
 
     def _refresh_verified(self, item_id: str) -> None:
-        """Derive ``verified`` (or ``stale`` after a failure) from verification results."""
+        """Re-derive a requirement's or spec's status from its verification results."""
         graph = Graph(self._storage.all())
         item = graph.get(item_id)
         if item is None or item.type not in (ItemType.REQ, ItemType.SPEC):
             return
-        verifications = graph.verifications_for(item_id)
-        if item.status is Status.IMPLEMENTED:
-            if verifications and all(v.result is VerificationResult.PASS for v in verifications):
-                self._system_transition(item, Status.VERIFIED)
-        elif item.status is Status.VERIFIED and any(
-            v.result is VerificationResult.FAIL for v in verifications
-        ):
-            self._system_transition(item, Status.STALE)
+        target = _derived(graph, item)
+        if target is not item.status:
+            self._system_transition(item, target)
 
     def _system_transition(self, item: Item, target: Status) -> None:
         check_transition(item.status, target, Actor.SYSTEM)
@@ -629,6 +764,49 @@ def _to_activity(entry: dict[str, Any]) -> ActivityEntry:
         item_id=entry.get("id"),
         details={k: v for k, v in entry.items() if k not in reserved},
     )
+
+
+def _link_rule(relation: str) -> tuple[ItemType, frozenset[ItemType]]:
+    rule = LINK_RULES.get(relation)
+    if rule is None:
+        raise ValidationFailedError(
+            f"Unknown relation: {relation!r}.",
+            hint=f"Use one of: {', '.join(LINK_RULES)}.",
+            field="relation",
+        )
+    return rule
+
+
+def _staleable_dependents(graph: Graph, root_id: str) -> list[Item]:
+    """Everything depending on ``root_id`` that a change to it would turn ``stale``."""
+    found = [graph.get(dependent_id) for dependent_id in graph.dependents(root_id)]
+    return sorted((i for i in found if i is not None and i.status in _STALEABLE), key=_sort_key)
+
+
+def _derived(graph: Graph, item: Item) -> Status:
+    return derived_status(item.status, [v.result for v in graph.verifications_for(item.id)])
+
+
+def _moved(item: Item, new_parent_id: str) -> tuple[Item, list[RemovedLink]]:
+    """The item as it will be after moving, and the links that become redundant."""
+    moved = item.model_copy(deep=True)
+    moved.parent = new_parent_id
+    moved.status = status_after_edit(item.status)
+    removed: list[RemovedLink] = []
+    relations: tuple[Relation, ...] = ("satisfies", "verifies")
+    for relation in relations:
+        links: list[str] = getattr(moved, relation)
+        if new_parent_id in links:
+            links.remove(new_parent_id)
+            removed.append(RemovedLink(relation=relation, to=new_parent_id))
+    return moved, removed
+
+
+def _affected_parents(item: Item, new_parent_id: str) -> list[str]:
+    """Old and new parent, when moving ``item`` can change their derived status."""
+    if item.type not in _AFFECTS_PARENTS:
+        return []
+    return list(dict.fromkeys(p for p in (item.parent, new_parent_id) if p is not None))
 
 
 def _sort_key(item: Item) -> tuple[int, int]:

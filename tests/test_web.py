@@ -641,3 +641,202 @@ def test_missing_frontend_explains_how_to_build_it(storage: Storage, tmp_path: P
     response = client.get("/")
     assert response.status_code == 503 and "npm run build" in response.text
     assert client.get("/api/session").status_code == 200  # The API still works.
+
+
+# ------------------------------------------------------------ links and moves
+
+
+def delete(client: TestClient, path: str, *, headers: dict[str, str] | None = None):
+    return client.delete(path, headers=CSRF if headers is None else headers)
+
+
+@pytest.mark.parametrize(
+    ("source", "relation", "target"),
+    [("SPEC-001", "satisfies", "REQ-002"), ("VER-001", "verifies", "REQ-002")],
+)
+def test_add_and_remove_a_link(
+    client: TestClient, agent: Service, source: str, relation: str, target: str
+) -> None:
+    seed(agent)
+    added = post(
+        client, f"/api/items/{source}/links", {"relation": relation, "target_id": target}
+    )
+    assert added.status_code == 200
+    assert added.json()["item"][relation] == [target]
+    assert [t["id"] for t in added.json()["targets"]] == [target]
+    assert agent.get_activity(item_id=source).entries[0].actor == "human"
+
+    version = agent.change_version()
+    again = post(client, f"/api/items/{source}/links", {"relation": relation, "target_id": target})
+    assert again.status_code == 200 and agent.change_version() == version
+
+    removed = delete(client, f"/api/items/{source}/links/{relation}/{target}")
+    assert removed.status_code == 200 and removed.json()["targets"] == []
+    entry = agent.get_activity(item_id=source).entries[0]
+    assert (entry.action, entry.actor) == ("unlink_items", "human")
+
+
+@pytest.mark.parametrize(
+    ("source", "payload", "code", "status"),
+    [
+        ("SPEC-001", [], "VALIDATION_ERROR", 400),
+        ("SPEC-001", {"target_id": "REQ-002"}, "VALIDATION_ERROR", 400),
+        ("SPEC-001", {"relation": "satisfies"}, "VALIDATION_ERROR", 400),
+        ("SPEC-001", {"relation": "blocks", "target_id": "REQ-002"}, "VALIDATION_ERROR", 400),
+        ("SPEC-001", {"relation": "satisfies", "target_id": "EPIC-001"}, "VALIDATION_ERROR", 400),
+        ("SPEC-001", {"relation": "satisfies", "target_id": "REQ-001"}, "VALIDATION_ERROR", 400),
+        ("SPEC-001", {"relation": "satisfies", "target_id": "REQ-099"}, "NOT_FOUND", 404),
+        ("SPEC-099", {"relation": "satisfies", "target_id": "REQ-002"}, "NOT_FOUND", 404),
+    ],
+)
+def test_add_link_rejects_bad_input(
+    client: TestClient, agent: Service, source: str, payload: object, code: str, status: int
+) -> None:
+    seed(agent)
+    version = agent.change_version()
+    response = post(client, f"/api/items/{source}/links", payload)
+    assert (response.status_code, response.json()["error"]["code"]) == (status, code)
+    assert agent.change_version() == version
+
+
+@pytest.mark.parametrize(
+    ("path", "code", "status"),
+    [
+        ("SPEC-001/links/satisfies/REQ-002", "NOT_FOUND", 404),
+        ("SPEC-099/links/satisfies/REQ-002", "NOT_FOUND", 404),
+        ("SPEC-001/links/satisfies/REQ-099", "NOT_FOUND", 404),
+        ("SPEC-001/links/blocks/REQ-002", "VALIDATION_ERROR", 400),
+    ],
+)
+def test_remove_link_errors(
+    client: TestClient, agent: Service, path: str, code: str, status: int
+) -> None:
+    seed(agent)
+    version = agent.change_version()
+    response = delete(client, f"/api/items/{path}")
+    assert (response.status_code, response.json()["error"]["code"]) == (status, code)
+    assert agent.change_version() == version
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-CSRF-Token": "wrong"}])
+def test_link_and_move_writes_need_the_csrf_token(
+    client: TestClient, agent: Service, headers: dict[str, str]
+) -> None:
+    seed(agent)
+    agent.link_items("SPEC-001", "REQ-002", "satisfies")
+    version = agent.change_version()
+    revision = agent.get_item("SPEC-001").revision
+    responses = [
+        post(
+            client,
+            "/api/items/VER-001/links",
+            {"relation": "verifies", "target_id": "REQ-002"},
+            headers=headers,
+        ),
+        delete(client, "/api/items/SPEC-001/links/satisfies/REQ-002", headers=headers),
+        post(
+            client,
+            "/api/items/SPEC-001/move",
+            {"parent_id": "REQ-002", "expected_revision": revision},
+            headers=headers,
+        ),
+    ]
+    assert {(r.status_code, r.json()["error"]["code"]) for r in responses} == {
+        (403, "CSRF_INVALID")
+    }
+    assert agent.change_version() == version
+
+
+@pytest.mark.parametrize("method", ["DELETE", "PATCH"])
+def test_unknown_api_paths_are_json_404_for_every_verb(client: TestClient, method: str) -> None:
+    response = client.request(method, "/api/nothing/here", headers=CSRF)
+    assert response.status_code == 404 and response.json()["error"]["code"] == "NOT_FOUND"
+
+
+def test_link_targets_endpoint(client: TestClient, agent: Service) -> None:
+    seed(agent)
+    response = client.get("/api/items/SPEC-001/link-targets", params={"relation": "satisfies"})
+    assert response.status_code == 200
+    assert [i["id"] for i in response.json()["items"]] == ["REQ-002"]
+    for item_id, params, status in [
+        ("SPEC-001", {}, 400),
+        ("SPEC-001", {"relation": "blocks"}, 400),
+        ("REQ-001", {"relation": "satisfies"}, 400),
+        ("SPEC-099", {"relation": "satisfies"}, 404),
+    ]:
+        failed = client.get(f"/api/items/{item_id}/link-targets", params=params)
+        assert failed.status_code == status
+
+
+def test_move_preview_and_move(client: TestClient, agent: Service) -> None:
+    seed(agent)
+    targets = client.get("/api/items/SPEC-001/move-targets").json()["items"]
+    assert [i["id"] for i in targets] == ["REQ-002"]
+
+    version = agent.change_version()
+    impact = client.get("/api/items/SPEC-001/move-impact", params={"parent_id": "REQ-002"})
+    assert impact.status_code == 200
+    assert impact.json() == {
+        "item_id": "SPEC-001",
+        "from_parent": "REQ-001",
+        "to_parent": "REQ-002",
+        "status_after_move": "draft",
+        "returns_to_review": False,
+        "would_become_stale": [],
+        "removed_links": [],
+        "parent_changes": [],
+    }
+    assert agent.change_version() == version
+
+    revision = agent.get_item("SPEC-001").revision
+    moved = post(
+        client,
+        "/api/items/SPEC-001/move",
+        {"parent_id": "REQ-002", "expected_revision": revision},
+    )
+    assert moved.status_code == 200 and moved.json()["item"]["parent"] == "REQ-002"
+    assert agent.get_activity(item_id="SPEC-001").entries[0].actor == "human"
+
+
+OLD = {"expected_revision": "old"}
+
+
+@pytest.mark.parametrize(
+    ("item_id", "payload", "code", "status"),
+    [
+        ("SPEC-001", {"expected_revision": "now"}, "VALIDATION_ERROR", 400),
+        ("SPEC-001", {"parent_id": "REQ-002"}, "VALIDATION_ERROR", 400),
+        ("SPEC-001", {"parent_id": "REQ-002"} | OLD, "REVISION_CONFLICT", 409),
+        ("SPEC-001", {"parent_id": "FEAT-001", "expected_revision": "now"}, "INVALID_PARENT", 409),
+        ("SPEC-001", {"parent_id": "REQ-099", "expected_revision": "now"}, "NOT_FOUND", 404),
+        ("SPEC-099", {"parent_id": "REQ-002", "expected_revision": "now"}, "NOT_FOUND", 404),
+    ],
+)
+def test_move_errors(
+    client: TestClient,
+    agent: Service,
+    item_id: str,
+    payload: dict[str, str],
+    code: str,
+    status: int,
+) -> None:
+    seed(agent)
+    if payload.get("expected_revision") == "now" and item_id == "SPEC-001":
+        payload = {**payload, "expected_revision": agent.get_item(item_id).revision}
+    version = agent.change_version()
+    response = post(client, f"/api/items/{item_id}/move", payload)
+    assert (response.status_code, response.json()["error"]["code"]) == (status, code)
+    assert agent.change_version() == version
+
+
+def test_move_impact_errors(client: TestClient, agent: Service) -> None:
+    seed(agent)
+    for item_id, params, status in [
+        ("SPEC-001", {}, 400),
+        ("SPEC-001", {"parent_id": "FEAT-001"}, 409),
+        ("SPEC-001", {"parent_id": "REQ-099"}, 404),
+        ("SPEC-099", {"parent_id": "REQ-002"}, 404),
+    ]:
+        response = client.get(f"/api/items/{item_id}/move-impact", params=params)
+        assert response.status_code == status
+    assert client.get("/api/items/SPEC-099/move-targets").status_code == 404

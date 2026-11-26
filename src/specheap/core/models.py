@@ -63,6 +63,13 @@ PARENT_TYPES: dict[ItemType, frozenset[ItemType]] = {
 }
 
 
+# Explicit links: relation -> (type that owns the link, types it may point to).
+LINK_RULES: dict[str, tuple[ItemType, frozenset[ItemType]]] = {
+    "satisfies": (ItemType.SPEC, frozenset({ItemType.REQ})),
+    "verifies": (ItemType.VERIFICATION, frozenset({ItemType.REQ, ItemType.SPEC})),
+}
+
+
 def validate_parent(child_type: ItemType, parent_id: str | None) -> None:
     """Check that ``parent_id`` is a valid parent for an item of ``child_type``.
 

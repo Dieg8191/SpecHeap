@@ -33,6 +33,7 @@ WRITE_TOOLS = {
     "unlink_items",
     "mark_implemented",
     "report_verification",
+    "move_item",
 }
 
 
@@ -236,3 +237,42 @@ def test_resources_and_prompts(storage: Storage) -> None:
         "review_gaps",
     }
     assert "FEAT-001" in out["prompt_text"]
+
+
+def test_agent_moves_an_item(storage: Storage) -> None:
+    async def scenario(client: Client) -> dict[str, Any]:
+        await call(client, "create_item", item_type="epic", title="E")
+        await call(client, "create_item", item_type="epic", title="Other")
+        feat = await call(
+            client, "create_item", item_type="feature", title="F", parent_id="EPIC-001"
+        )
+        moved = await call(
+            client,
+            "move_item",
+            item_id=feat["id"],
+            new_parent_id="EPIC-002",
+            expected_revision=feat["revision"],
+        )
+        conflict = await call_error(
+            client,
+            "move_item",
+            item_id=feat["id"],
+            new_parent_id="EPIC-001",
+            expected_revision=feat["revision"],
+        )
+        invalid = await call_error(
+            client,
+            "move_item",
+            item_id="EPIC-001",
+            new_parent_id="EPIC-002",
+            expected_revision=(await call(client, "get_item", item_id="EPIC-001"))["revision"],
+        )
+        return {"before": feat, "moved": moved, "conflict": conflict, "invalid": invalid}
+
+    out = run_with_client(storage, scenario)
+    assert out["moved"]["parent"] == "EPIC-002"
+    assert out["moved"]["revision"] != out["before"]["revision"]
+    assert out["conflict"]["code"] == "REVISION_CONFLICT"
+    assert out["invalid"]["code"] == "INVALID_PARENT"
+    entry = next(e for e in storage.log_entries() if e["action"] == "move_item")
+    assert entry["actor"] == "agent"

@@ -37,6 +37,7 @@ from specheap.core.service import (
     MAX_COMMENT_LENGTH,
     ActivityPage,
     Gaps,
+    MoveImpact,
     Overview,
     Service,
     StaleReason,
@@ -143,6 +144,18 @@ class ItemDetail(BaseModel):
 
 class NextWork(BaseModel):
     """Approved items that are ready to implement."""
+
+    items: list[ItemDTO]
+
+
+class LinkTargets(BaseModel):
+    """Items the source item can still be linked to."""
+
+    items: list[ItemDTO]
+
+
+class MoveTargets(BaseModel):
+    """Items that could become the new parent."""
 
     items: list[ItemDTO]
 
@@ -433,6 +446,71 @@ def create_app(
         except SpecHeapError as exc:
             return _domain_error(exc)
 
+    async def link_targets(request: Request) -> Response:
+        try:
+            found = service.link_targets(
+                request.path_params["item_id"],
+                request.query_params.get("relation", ""),  # type: ignore[arg-type]
+            )
+            return _json(LinkTargets(items=to_dtos(found)))
+        except SpecHeapError as exc:
+            return _domain_error(exc)
+
+    async def add_link(request: Request) -> Response:
+        if (denied := csrf_error(request)) is not None:
+            return denied
+        item_id: str = request.path_params["item_id"]
+        try:
+            body = await _json_body(request)
+            relation = _text(body, "relation", required=True, max_length=20)
+            target = _text(body, "target_id", required=True, max_length=20)
+            service.link_items(item_id, target or "", relation or "")  # type: ignore[arg-type]
+            return _json(detail(item_id))
+        except SpecHeapError as exc:
+            return _domain_error(exc)
+
+    async def remove_link(request: Request) -> Response:
+        if (denied := csrf_error(request)) is not None:
+            return denied
+        params = request.path_params
+        try:
+            service.unlink_items(params["item_id"], params["target_id"], params["relation"])
+            return _json(detail(params["item_id"]))
+        except SpecHeapError as exc:
+            return _domain_error(exc)
+
+    async def move_targets(request: Request) -> Response:
+        try:
+            found = service.move_targets(request.path_params["item_id"])
+            return _json(MoveTargets(items=to_dtos(found)))
+        except SpecHeapError as exc:
+            return _domain_error(exc)
+
+    async def move_impact(request: Request) -> Response:
+        try:
+            parent_id = request.query_params.get("parent_id")
+            if not parent_id:
+                raise ValidationFailedError(
+                    "Query parameter 'parent_id' is required.", field="parent_id"
+                )
+            impact: MoveImpact = service.move_impact(request.path_params["item_id"], parent_id)
+            return _json(impact)
+        except SpecHeapError as exc:
+            return _domain_error(exc)
+
+    async def move_item(request: Request) -> Response:
+        if (denied := csrf_error(request)) is not None:
+            return denied
+        item_id: str = request.path_params["item_id"]
+        try:
+            body = await _json_body(request)
+            parent_id = _text(body, "parent_id", required=True, max_length=20)
+            revision = _text(body, "expected_revision", required=True, max_length=64)
+            service.move_item(item_id, parent_id or "", revision or "")
+            return _json(detail(item_id))
+        except SpecHeapError as exc:
+            return _domain_error(exc)
+
     async def api_not_found(request: Request) -> Response:
         return _error("NOT_FOUND", "Unknown API endpoint.", 404)
 
@@ -461,7 +539,19 @@ def create_app(
             Route("/api/items/{item_id}/result", report_result, methods=["POST"]),
             Route("/api/items/{item_id}/request-changes", request_changes, methods=["POST"]),
             Route("/api/items/{item_id}/actions/{action}", run_action, methods=["POST"]),
-            Route("/api/{rest:path}", api_not_found, methods=["GET", "POST"]),
+            Route("/api/items/{item_id}/link-targets", link_targets),
+            Route("/api/items/{item_id}/links", add_link, methods=["POST"]),
+            Route(
+                "/api/items/{item_id}/links/{relation}/{target_id}",
+                remove_link,
+                methods=["DELETE"],
+            ),
+            Route("/api/items/{item_id}/move-targets", move_targets),
+            Route("/api/items/{item_id}/move-impact", move_impact),
+            Route("/api/items/{item_id}/move", move_item, methods=["POST"]),
+            Route(
+                "/api/{rest:path}", api_not_found, methods=["GET", "POST", "PATCH", "DELETE"]
+            ),
             Route("/{path:path}", frontend),
         ],
         middleware=[

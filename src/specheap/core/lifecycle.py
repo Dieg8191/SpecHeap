@@ -6,8 +6,10 @@ must go through ``check_transition`` so that rules cannot be bypassed.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from specheap.core.errors import ForbiddenForAgentError, InvalidTransitionError
-from specheap.core.models import Actor, Status
+from specheap.core.models import Actor, Status, VerificationResult
 
 _HUMAN_OR_AGENT = frozenset({Actor.HUMAN, Actor.AGENT})
 _HUMAN_ONLY = frozenset({Actor.HUMAN})
@@ -24,6 +26,8 @@ TRANSITIONS: dict[tuple[Status, Status], frozenset[Actor]] = {
     (Status.APPROVED, Status.IMPLEMENTED): _HUMAN_OR_AGENT,
     # Derived: all verifications of an item passed.
     (Status.IMPLEMENTED, Status.VERIFIED): _SYSTEM_ONLY,
+    # Derived: a verified item is no longer fully proven (nothing failed, something is missing).
+    (Status.VERIFIED, Status.IMPLEMENTED): _SYSTEM_ONLY,
     # Derived: an upstream item changed and this one needs review.
     (Status.PROPOSED, Status.STALE): _SYSTEM_ONLY,
     (Status.APPROVED, Status.STALE): _SYSTEM_ONLY,
@@ -77,6 +81,20 @@ def check_transition(current: Status, target: Status, actor: Actor) -> None:
 def status_after_edit(current: Status) -> Status:
     """Return the status an item takes after its content is edited."""
     return Status.PROPOSED if current in _RESET_ON_EDIT else current
+
+
+def derived_status(current: Status, results: Sequence[VerificationResult | None]) -> Status:
+    """The status a requirement or spec should have given its verifications' latest results.
+
+    ``verified`` means "implemented and every verification passes". Review statuses (draft,
+    proposed, approved, stale) are never derived from test results.
+    """
+    all_pass = bool(results) and all(r is VerificationResult.PASS for r in results)
+    if current is Status.IMPLEMENTED and all_pass:
+        return Status.VERIFIED
+    if current is Status.VERIFIED and not all_pass:
+        return Status.STALE if VerificationResult.FAIL in results else Status.IMPLEMENTED
+    return current
 
 
 def _hint_for(current: Status) -> str:

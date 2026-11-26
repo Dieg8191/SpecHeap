@@ -62,12 +62,13 @@ Todas pasan por el ciclo de vida (sección 6).
 |---|---|---|
 | `create_item` | `type`, `parent_id`, `title`, `body`, `fields?` | Crea en `draft`. Valida tipo y padre (Feature→Epic, Req→Feature, Spec→Req, Verificación→Req/Spec) |
 | `update_item` | `item_id`, `expected_revision`, `title?`, `body?` | Edita (en lugar de un `patch` genérico, para que el esquema sea explícito para el modelo). Si el ítem estaba `approved`, vuelve a `proposed` y marca sus dependientes como `stale` |
+| `move_item` | `item_id`, `new_parent_id`, `expected_revision` | Cambia el padre conservando el id y los descendientes. Si el ítem estaba revisado, vuelve a `proposed` y marca sus dependientes como `stale`; quita el link redundante hacia el nuevo padre. Las épicas no se mueven |
 | `propose_item` | `id` | `draft → proposed` (solicita revisión humana) |
 | `link_items` / `unlink_items` | `from_id`, `to_id`, `relation` | Relaciones: `satisfies` (Spec→Req), `verifies` (Verificación→Req/Spec). La jerarquía se expresa con `parent_id` |
 | `mark_implemented` | `id`, `evidence?` | `approved → implemented` (Req o Spec) |
 | `report_verification` | `id`, `result: pass\|fail\|skipped`, `evidence`, `run_ref?` | Registra el resultado de una verificación |
 
-Un Req pasa a `verified` solo cuando **todas** sus verificaciones están en `pass`. Es un estado derivado y ninguna tool puede asignarlo.
+Un Req o Spec implementado pasa a `verified` solo cuando **todas** sus verificaciones están en `pass`. Si deja de cumplirse (se añade, enlaza o mueve una verificación sin resultado, o se reporta `skipped`) vuelve a `implemented`, y si alguna falla pasa a `stale`. Es un estado derivado y ninguna tool puede asignarlo.
 
 ## 6. Ciclo de vida y permisos
 

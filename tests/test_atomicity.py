@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import threading
+from pathlib import Path
+
 import pytest
 
+from specheap.core.errors import RevisionConflictError
 from specheap.core.models import Actor, Item, ItemType, Status, VerificationResult
 from specheap.core.ports import Storage
 from specheap.core.service import Service
+from specheap.storage import SQLiteStorage
 from tests.test_service import approve, build_chain
 
 
@@ -146,3 +151,66 @@ def test_readonly_service_does_not_open_a_transaction(storage: Storage) -> None:
     with pytest.raises(Exception, match="read-only"):
         reader.create_item(ItemType.EPIC, "x")
     assert spy.transactions == 0
+
+
+@pytest.mark.parametrize(("method", "call"), [("save", 2), ("append_log", 2)])
+def test_a_move_that_fails_halfway_changes_nothing(
+    storage: Storage, monkeypatch: pytest.MonkeyPatch, method: str, call: int
+) -> None:
+    human, agent = approved_chain(storage)
+    human.create_item(ItemType.VERIFICATION, "Spec check", parent_id="SPEC-001")
+    approve(human, "VER-002")
+    human.create_item(ItemType.REQ, "Other", parent_id="FEAT-001")
+    revision = human.get_item("SPEC-001").revision
+    before = snapshot(storage)
+
+    fail_on_call(storage, monkeypatch, method, call=call)
+    with pytest.raises(Boom):
+        agent.move_item("SPEC-001", "REQ-002", revision)
+
+    assert snapshot(storage) == before
+
+
+def test_a_failed_recalculation_discards_the_new_verification(
+    storage: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    human, agent = approved_chain(storage)
+    human.mark_implemented("REQ-001")
+    human.report_verification("VER-001", VerificationResult.PASS)
+    before = snapshot(storage)
+
+    # Call 1 saves the new verification; call 2 would take the requirement out of ``verified``.
+    fail_on_call(storage, monkeypatch, "save", call=2)
+    with pytest.raises(Boom):
+        agent.create_item(ItemType.VERIFICATION, "Never run", parent_id="REQ-001")
+
+    assert snapshot(storage) == before
+
+
+def test_only_one_of_two_concurrent_moves_wins(tmp_path: Path) -> None:
+    storage = SQLiteStorage(tmp_path / "race.db")
+    human = Service(storage, Actor.HUMAN)
+    build_chain(human)
+    for title in ("Second", "Third"):
+        human.create_item(ItemType.REQ, title, parent_id="FEAT-001")
+    revision = human.get_item("SPEC-001").revision
+    barrier = threading.Barrier(2)
+    outcomes: list[str] = []
+
+    def attempt(parent: str) -> None:
+        barrier.wait()
+        try:
+            Service(storage, Actor.AGENT).move_item("SPEC-001", parent, revision)
+            outcomes.append("moved")
+        except RevisionConflictError:
+            outcomes.append("conflict")
+
+    threads = [threading.Thread(target=attempt, args=(p,)) for p in ("REQ-002", "REQ-003")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    moves = [e for e in storage.log_entries() if e["action"] == "move_item"]
+    storage.close()
+    assert sorted(outcomes) == ["conflict", "moved"] and len(moves) == 1

@@ -12,8 +12,9 @@ from specheap.core import (
     check_transition,
     status_after_edit,
 )
-from specheap.core.lifecycle import TRANSITIONS
+from specheap.core.lifecycle import TRANSITIONS, derived_status
 from specheap.core.models import Actor, Status
+from specheap.core.models import VerificationResult as Result
 
 
 @pytest.mark.parametrize(
@@ -26,6 +27,7 @@ from specheap.core.models import Actor, Status
         (Status.APPROVED, Status.IMPLEMENTED, Actor.AGENT),
         (Status.APPROVED, Status.IMPLEMENTED, Actor.HUMAN),
         (Status.IMPLEMENTED, Status.VERIFIED, Actor.SYSTEM),
+        (Status.VERIFIED, Status.IMPLEMENTED, Actor.SYSTEM),
         (Status.APPROVED, Status.STALE, Actor.SYSTEM),
         (Status.STALE, Status.APPROVED, Actor.HUMAN),
         (Status.STALE, Status.PROPOSED, Actor.AGENT),
@@ -94,3 +96,32 @@ def test_every_pair_outside_the_table_is_invalid() -> None:
 )
 def test_status_after_edit(current: Status, expected: Status) -> None:
     assert status_after_edit(current) is expected
+
+
+@pytest.mark.parametrize("actor", [Actor.HUMAN, Actor.AGENT])
+def test_nobody_can_take_verified_back_by_hand(actor: Actor) -> None:
+    with pytest.raises(InvalidTransitionError):
+        check_transition(Status.VERIFIED, Status.IMPLEMENTED, actor)
+
+
+@pytest.mark.parametrize(
+    ("current", "results", "expected"),
+    [
+        (Status.IMPLEMENTED, [Result.PASS, Result.PASS], Status.VERIFIED),
+        (Status.IMPLEMENTED, [], Status.IMPLEMENTED),
+        (Status.IMPLEMENTED, [Result.PASS, None], Status.IMPLEMENTED),
+        (Status.IMPLEMENTED, [Result.FAIL], Status.IMPLEMENTED),
+        (Status.VERIFIED, [Result.PASS], Status.VERIFIED),
+        (Status.VERIFIED, [Result.PASS, Result.FAIL], Status.STALE),
+        (Status.VERIFIED, [None, Result.FAIL], Status.STALE),
+        (Status.VERIFIED, [], Status.IMPLEMENTED),
+        (Status.VERIFIED, [Result.PASS, None], Status.IMPLEMENTED),
+        (Status.VERIFIED, [Result.SKIPPED], Status.IMPLEMENTED),
+        (Status.DRAFT, [Result.PASS], Status.DRAFT),
+        (Status.PROPOSED, [Result.PASS], Status.PROPOSED),
+        (Status.APPROVED, [Result.PASS], Status.APPROVED),
+        (Status.STALE, [Result.PASS], Status.STALE),
+    ],
+)
+def test_derived_status(current: Status, results: list[Result | None], expected: Status) -> None:
+    assert derived_status(current, results) is expected

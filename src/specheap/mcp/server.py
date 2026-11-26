@@ -28,8 +28,10 @@ INSTRUCTIONS = """\
 SpecHeap stores a Spec-Driven Development graph: Epic > Feature > Requirement > Spec > \
 Verification. Start with get_overview or list_gaps, then get_context(id) for the item you \
 work on. You can create and edit items and propose them for review, but only a human can \
-approve. Editing an approved item sends it back to 'proposed' and marks dependents 'stale'. \
-Always pass the latest revision to update_item. Report test outcomes with report_verification. \
+approve. Editing or moving an approved item sends it back to 'proposed' and marks dependents \
+'stale'. \
+Always pass the latest revision to update_item and move_item. Report test outcomes with \
+report_verification. \
 If a human sends an item back (its status returns to 'draft'), read their comment with \
 get_history, revise the item and propose it again."""
 
@@ -195,6 +197,15 @@ def build_server(service: Service) -> MCPServer:
         def unlink_items(from_id: str, to_id: str, relation: Relation) -> ItemDTO:
             """Remove a 'satisfies' or 'verifies' link."""
             return ItemDTO.from_item(service.unlink_items(from_id, to_id, relation))
+
+        @write_tool
+        def move_item(item_id: str, new_parent_id: str, expected_revision: str) -> ItemDTO:
+            """Give an item another parent, keeping its id and everything below it. Parent types:
+            feature>epic, req>feature, spec>req, verification>req or spec; epics cannot be moved.
+            Moving a reviewed item resets it to 'proposed' and marks dependents 'stale'; a link
+            to the new parent is removed as redundant. expected_revision must be the revision
+            from your last read, otherwise REVISION_CONFLICT is returned."""
+            return ItemDTO.from_item(service.move_item(item_id, new_parent_id, expected_revision))
 
         @write_tool
         def mark_implemented(item_id: str, evidence: str = "") -> ItemDTO:
