@@ -5,7 +5,11 @@ import type {
   EditImpact,
   ItemDetail,
   ItemType,
+  LinkTargets,
+  MoveImpact,
+  MoveTargets,
   NextWork,
+  Relation,
   VerificationResult,
 } from './types'
 
@@ -63,7 +67,7 @@ function getCsrfToken(refresh = false): Promise<string> {
 }
 
 /** A state-changing request: carries the CSRF token and an optional JSON body. */
-async function send<T>(method: 'POST' | 'PATCH', path: string, body?: unknown): Promise<T> {
+async function send<T>(method: 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
   const attempt = async (refresh: boolean) =>
     request<T>(path, {
       method,
@@ -118,6 +122,8 @@ function queryString(params: Record<string, string | number | undefined>): strin
   return text ? `?${text}` : ''
 }
 
+const itemPath = (id: string, rest: string) => `/api/items/${encodeURIComponent(id)}/${rest}`
+
 export const api = {
   dashboard: () => request<Dashboard>('/api/dashboard'),
   /** A cheap number that grows with every change in the workspace. */
@@ -138,4 +144,15 @@ export const api = {
     send<ItemDetail>('POST', `/api/items/${encodeURIComponent(id)}/result`, report),
   requestChanges: (id: string, comment: string) =>
     send<ItemDetail>('POST', `/api/items/${encodeURIComponent(id)}/request-changes`, { comment }),
+  linkTargets: (id: string, relation: Relation) =>
+    request<LinkTargets>(itemPath(id, `link-targets${queryString({ relation })}`)),
+  addLink: (id: string, relation: Relation, targetId: string) =>
+    send<ItemDetail>('POST', itemPath(id, 'links'), { relation, target_id: targetId }),
+  removeLink: (id: string, relation: Relation, targetId: string) =>
+    send<ItemDetail>('DELETE', itemPath(id, `links/${encodeURIComponent(relation)}/${encodeURIComponent(targetId)}`)),
+  moveTargets: (id: string) => request<MoveTargets>(itemPath(id, 'move-targets')),
+  moveImpact: (id: string, parentId: string) =>
+    request<MoveImpact>(itemPath(id, `move-impact${queryString({ parent_id: parentId })}`)),
+  moveItem: (id: string, parentId: string, expectedRevision: string) =>
+    send<ItemDetail>('POST', itemPath(id, 'move'), { parent_id: parentId, expected_revision: expectedRevision }),
 }

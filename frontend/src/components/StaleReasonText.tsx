@@ -21,7 +21,8 @@ export default function StaleReasonText({ reason }: { reason: StaleReason | null
       <Link component={RouterLink} to={`/items/${reason.caused_by}`} sx={{ fontFamily: MONO, fontWeight: 700 }}>
         {reason.caused_by}
       </Link>{' '}
-      was edited{who(reason.changed_by)}
+      was {reason.change === 'move' ? 'moved' : 'edited'}
+      {who(reason.changed_by)}
       {when}
     </>
   )

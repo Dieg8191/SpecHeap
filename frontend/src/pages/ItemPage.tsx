@@ -1,4 +1,5 @@
 import AddIcon from '@mui/icons-material/Add'
+import DriveFileMoveIcon from '@mui/icons-material/DriveFileMove'
 import EditIcon from '@mui/icons-material/Edit'
 import FactCheckIcon from '@mui/icons-material/FactCheck'
 import Alert from '@mui/material/Alert'
@@ -22,11 +23,13 @@ import ActionButtons from '../components/ActionButtons'
 import ActivityList from '../components/ActivityList'
 import AddChildDialog from '../components/dialogs/AddChildDialog'
 import EditItemDialog from '../components/dialogs/EditItemDialog'
+import MoveItemDialog from '../components/dialogs/MoveItemDialog'
 import ReportResultDialog from '../components/dialogs/ReportResultDialog'
 import RequestChangesDialog from '../components/dialogs/RequestChangesDialog'
 import EmptyState from '../components/EmptyState'
 import ErrorAlert from '../components/ErrorAlert'
-import ItemRows, { ItemLink } from '../components/ItemRow'
+import ItemRows from '../components/ItemRow'
+import LinkList from '../components/LinkList'
 import ResultChip from '../components/ResultChip'
 import RichText from '../components/RichText'
 import SectionCard from '../components/SectionCard'
@@ -87,7 +90,14 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   )
 }
 
-function Details({ item, targets }: { item: Item; targets: Item[] }) {
+interface DetailsProps {
+  item: Item
+  targets: Item[]
+  onChange: (detail: ItemDetail) => void
+  onError: (error: ApiError) => void
+}
+
+function Details({ item, targets, onChange, onError }: DetailsProps) {
   return (
     <SectionCard title="Details">
       <Stack spacing={2}>
@@ -104,17 +114,7 @@ function Details({ item, targets }: { item: Item; targets: Item[] }) {
             <Typography color="text.secondary">None</Typography>
           )}
         </Field>
-        {targets.length > 0 && (
-          <Field label={item.type === 'spec' ? 'Also satisfies' : 'Also verifies'}>
-            <Stack spacing={0.5}>
-              {targets.map((target) => (
-                <Typography key={target.id} noWrap>
-                  <ItemLink item={target} />
-                </Typography>
-              ))}
-            </Stack>
-          </Field>
-        )}
+        <LinkList item={item} targets={targets} onChange={onChange} onError={onError} />
         <Field label="Revision">
           <Typography sx={{ fontFamily: MONO, fontSize: '0.85rem' }}>{item.revision}</Typography>
         </Field>
@@ -148,7 +148,7 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
   const { refresh } = useWorkspace()
   const navigate = useNavigate()
   const [actionError, setActionError] = useState<ApiError | null>(null)
-  const [dialog, setDialog] = useState<'edit' | 'add' | 'result' | 'changes' | null>(null)
+  const [dialog, setDialog] = useState<'edit' | 'add' | 'result' | 'changes' | 'move' | null>(null)
   const { item, ancestors, children, downstream, targets, actions, stale_reason: staleReason, history } = detail
 
   // After a dialog succeeds the page shows the server's fresh view and the workspace reloads.
@@ -233,6 +233,11 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
           <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setDialog('edit')}>
             Edit
           </Button>
+          {item.type !== 'epic' && (
+            <Button variant="outlined" startIcon={<DriveFileMoveIcon />} onClick={() => setDialog('move')}>
+              Move
+            </Button>
+          )}
         </Stack>
       </Stack>
 
@@ -294,9 +299,10 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
           </SectionCard>
         </Stack>
 
-        <Details item={item} targets={targets} />
+        <Details item={item} targets={targets} onChange={applied} onError={setActionError} />
       </Box>
 
+      {dialog === 'move' && <MoveItemDialog item={item} onClose={() => setDialog(null)} onMoved={applied} />}
       {dialog === 'edit' && <EditItemDialog item={item} onClose={() => setDialog(null)} onSaved={applied} />}
       {dialog === 'result' && <ReportResultDialog item={item} onClose={() => setDialog(null)} onSaved={applied} />}
       {dialog === 'changes' && <RequestChangesDialog item={item} onClose={() => setDialog(null)} onDone={applied} />}

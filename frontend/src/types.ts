@@ -3,6 +3,7 @@
 export type ItemType = 'epic' | 'feature' | 'req' | 'spec' | 'verification'
 export type Status = 'draft' | 'proposed' | 'approved' | 'implemented' | 'verified' | 'stale'
 export type VerificationResult = 'pass' | 'fail' | 'skipped'
+export type Relation = 'satisfies' | 'verifies'
 
 export interface Item {
   id: string
@@ -44,6 +45,8 @@ export interface StaleReason {
   caused_by: string | null
   /** Who made that change. */
   changed_by: string | null
+  /** What kind of change it was. */
+  change: 'edit' | 'move' | null
   ts: string | null
 }
 
@@ -90,6 +93,28 @@ export interface EditImpact {
   returns_to_review: boolean
   /** Dependents that would be marked stale. */
   would_become_stale: string[]
+}
+
+export interface LinkTargets {
+  items: Item[]
+}
+
+export interface MoveTargets {
+  items: Item[]
+}
+
+/** What moving an item would set off, so a person can decide before saving. */
+export interface MoveImpact {
+  item_id: string
+  from_parent: string | null
+  to_parent: string
+  status_after_move: Status
+  returns_to_review: boolean
+  would_become_stale: string[]
+  /** Links dropped because their target becomes the parent. */
+  removed_links: { relation: Relation; to: string }[]
+  /** Old and new parent whose derived status would change. */
+  parent_changes: { id: string; from_status: Status; to_status: Status }[]
 }
 
 export interface ItemDetail {

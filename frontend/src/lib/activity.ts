@@ -29,6 +29,11 @@ export function describeEntry(entry: ActivityEntry): DescribedEntry {
       const fields = Array.isArray(d.fields) ? d.fields.filter((f): f is string => typeof f === 'string') : []
       return { text: 'edited', detail: fields.length ? `changed ${fields.join(' and ')}` : undefined }
     }
+    case 'move_item': {
+      const from = asString(d.from_parent)
+      const to = asString(d.to_parent)
+      return { text: 'moved', detail: from && to ? `from ${from} to ${to}` : undefined }
+    }
     case 'propose_item':
       return { text: 'proposed for review', detail: transition(d) }
     case 'approve_item':

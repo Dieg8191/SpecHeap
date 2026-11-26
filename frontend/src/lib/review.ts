@@ -28,5 +28,6 @@ export function staleSummary(reason: StaleReason | null | undefined, now: Date =
   if (reason.kind === 'failed_verification') return `A verification failed${when}`
   if (!reason.caused_by) return `Something upstream changed${when}`
   const who = reason.changed_by === 'agent' ? ' by an agent' : reason.changed_by === 'human' ? ' by a person' : ''
-  return `${reason.caused_by} was edited${who}${when}`
+  const change = reason.change === 'move' ? 'moved' : 'edited'
+  return `${reason.caused_by} was ${change}${who}${when}`
 }

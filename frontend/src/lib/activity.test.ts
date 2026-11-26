@@ -18,6 +18,11 @@ describe('describeEntry', () => {
     })
   })
 
+  it('describes moves from one parent to another', () => {
+    const entry = makeEntry('move_item', { details: { from_parent: 'REQ-001', to_parent: 'REQ-003' } })
+    expect(describeEntry(entry)).toEqual({ text: 'moved', detail: 'from REQ-001 to REQ-003' })
+  })
+
   it('shows lifecycle transitions', () => {
     const entry = makeEntry('approve_item', { details: { from_status: 'proposed', to_status: 'approved' } })
     expect(describeEntry(entry)).toEqual({ text: 'approved', detail: 'proposed → approved' })

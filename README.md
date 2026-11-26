@@ -65,6 +65,7 @@ draft ──▶ proposed ──▶ approved ──▶ implemented ──▶ veri
 | `stale` → `approved` | ✅ | ❌ | |
 | `approved` → `implemented` | ✅ | ✅ | |
 | `implemented` → `verified` | | | ✅ derived |
+| `verified` → `implemented` (a verification is missing a passing result) | | | ✅ derived |
 | anything reviewed → `stale` | | | ✅ derived |
 
 Only requirements and specs are implemented and verified; epics, features and verifications stop
@@ -154,11 +155,11 @@ without a workspace.
 |---|---|
 | `get_overview`: counts, coverage, gaps | `create_item`: always starts as `draft` |
 | `list_items`: filtered, paginated | `update_item`: needs the revision you last read |
-| `get_item` | `propose_item`: ask for human review |
-| `get_context`: an item with its ancestors and descendants (the best first call) | `link_items` / `unlink_items` |
-| `trace`: up to the epic, down to the proofs | `mark_implemented` |
-| `get_history`: recent changes to an item, including a reviewer's comment | `report_verification`: pass, fail or skipped, with evidence |
-| `list_gaps` | |
+| `get_item` | `move_item`: give an item another parent |
+| `get_context`: an item with its ancestors and descendants (the best first call) | `propose_item`: ask for human review |
+| `trace`: up to the epic, down to the proofs | `link_items` / `unlink_items` |
+| `get_history`: recent changes to an item, including a reviewer's comment | `mark_implemented` |
+| `list_gaps` | `report_verification`: pass, fail or skipped, with evidence |
 | `next_work`: approved items ready to build | |
 
 There is no approval tool. When a reviewer sends an item back, it returns to `draft`; the agent
@@ -194,8 +195,12 @@ their evidence, the item's history and the actions you may take. Light and dark 
   *"This verified item becomes proposed and needs approval again. It also marks 4 dependents as
   stale"*, listing them. If an agent changed the item while you were editing, you see their
   version and must explicitly choose to overwrite it.
-- **Add** a child (a feature under an epic, a requirement under a feature, and so on). It is
-  created as a draft.
+- **Add** an epic (from the Explorer or the command palette) or a child of any item (a feature
+  under an epic, a requirement under a feature, and so on). It is created as a draft.
+- **Link** a spec to more requirements, or a verification to more requirements or specs, and
+  remove those links. Statuses derived from verifications follow.
+- **Move** an item to another parent, keeping its id and everything below it. The dialog shows
+  what the move sets off before you save.
 - **Report a result** for a verification, for example a manual check, with its evidence. When all
   verifications of an implemented requirement pass, it becomes `verified` by itself.
 - **Request changes** on a proposal (in Review, press `r`): it goes back to `draft` with your
