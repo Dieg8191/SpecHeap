@@ -6,6 +6,7 @@ import type { ReactNode } from 'react'
 import { Link as RouterLink } from 'react-router-dom'
 import { MONO } from '../theme'
 import type { Item } from '../types'
+import MethodChip from './MethodChip'
 import ResultChip from './ResultChip'
 import StatusChip from './StatusChip'
 import TypeIcon from './TypeIcon'
@@ -45,7 +46,12 @@ export function ItemRow({ item, showResult = false, action }: RowProps) {
       >
         <ItemLink item={item} />
       </Typography>
-      {showResult && item.type === 'verification' && <ResultChip result={item.result} />}
+      {showResult && item.type === 'verification' && (
+        <>
+          <MethodChip method={item.method} />
+          <ResultChip result={item.result} />
+        </>
+      )}
       <StatusChip status={item.status} />
       {action}
     </Stack>

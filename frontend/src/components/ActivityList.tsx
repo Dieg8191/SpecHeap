@@ -8,6 +8,7 @@ import { describeEntry, fullTimestamp, groupByDay, relativeTime, timeOfDay } fro
 import { MONO } from '../theme'
 import type { ActivityEntry } from '../types'
 import ActorChip from './ActorChip'
+import EvidenceList from './EvidenceList'
 
 interface Props {
   entries: ActivityEntry[]
@@ -37,7 +38,8 @@ function Entry({ entry, titles, hideItem }: { entry: ActivityEntry; titles?: Rea
       <Box sx={{ flexShrink: 0, alignSelf: 'center' }}>
         <ActorChip actor={entry.actor} />
       </Box>
-      <Typography sx={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+      <Typography sx={{ overflowWrap: 'anywhere' }}>
         {!hideItem && entry.item_id && (
           <>
             <Link component={RouterLink} to={`/items/${entry.item_id}`} sx={{ fontFamily: MONO, fontWeight: 700, fontSize: '0.88em' }}>
@@ -59,6 +61,12 @@ function Entry({ entry, titles, hideItem }: { entry: ActivityEntry; titles?: Rea
           </Typography>
         )}
       </Typography>
+        {entry.attachments.length > 0 && (
+          <Box sx={{ mt: 0.75 }}>
+            <EvidenceList attachments={entry.attachments} />
+          </Box>
+        )}
+      </Box>
       <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0, display: { xs: 'none', sm: 'block' } }}>
         {relativeTime(entry.ts)}
       </Typography>

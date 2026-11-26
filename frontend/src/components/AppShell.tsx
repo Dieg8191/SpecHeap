@@ -26,6 +26,7 @@ import { isTypingTarget } from '../hooks/useHotkeys'
 import { relativeTime } from '../lib/activity'
 import { NAV_ITEMS } from '../lib/nav'
 import type { NavKey } from '../lib/nav'
+import { isPending } from '../lib/testcases'
 import { useWorkspace } from '../workspace'
 import CommandPalette from './CommandPalette'
 import ErrorAlert from './ErrorAlert'
@@ -169,7 +170,7 @@ export default function AppShell() {
   }, [])
 
   const counts: Partial<Record<NavKey, number>> = data
-    ? { review: (data.overview.by_status.proposed ?? 0) + (data.overview.by_status.stale ?? 0), gaps: data.overview.gaps }
+    ? { review: (data.overview.by_status.proposed ?? 0) + (data.overview.by_status.stale ?? 0), gaps: data.overview.gaps, tests: data.items.filter(isPending).length }
     : {}
   const sidebar = <Sidebar counts={counts} pathname={pathname} />
 

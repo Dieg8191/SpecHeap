@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CHILD_LABEL, CHILD_TYPES, MAX_COMMENT, MAX_TITLE, commentProblem, hasNoEpics, pendingFeedback, titleProblem } from './authoring'
+import { CHILD_LABEL, CHILD_TYPES, MAX_COMMENT, MAX_TITLE, commentProblem, hasNoEpics, latestReport, methodProblem, pendingFeedback, resultProblem, titleProblem } from './authoring'
 import { makeEntry } from './testing'
 
 describe('CHILD_TYPES', () => {
@@ -15,6 +15,34 @@ describe('CHILD_TYPES', () => {
     const creatable = new Set(Object.values(CHILD_TYPES).flat())
     expect([...creatable].sort()).toEqual(['feature', 'req', 'spec', 'verification'])
     for (const type of Object.keys(CHILD_TYPES)) expect(CHILD_LABEL[type as keyof typeof CHILD_LABEL]).toBeTruthy()
+  })
+})
+
+describe('resultProblem', () => {
+  it('needs a result, and an explanation to reject', () => {
+    expect(resultProblem(null, 'x')).toMatch(/Choose/)
+    for (const result of ['fail', 'blocked'] as const) {
+      expect(resultProblem(result, '  ')).toMatch(/Explain/)
+      expect(resultProblem(result, 'it broke')).toBeNull()
+    }
+    for (const result of ['pass', 'skipped'] as const) expect(resultProblem(result, '')).toBeNull()
+    expect(resultProblem('pass', 'x'.repeat(20_001))).toMatch(/under 20000/)
+  })
+})
+
+describe('methodProblem', () => {
+  it('requires a choice for verifications only', () => {
+    expect(methodProblem('verification', null)).toMatch(/Choose/)
+    expect(methodProblem('verification', 'manual')).toBeNull()
+    expect(methodProblem('spec', null)).toBeNull()
+  })
+})
+
+describe('latestReport', () => {
+  it('finds the report behind the current result', () => {
+    const report = makeEntry('report_verification', { item_id: 'VER-001' })
+    expect(latestReport({ id: 'VER-001', result: 'pass' }, [makeEntry('clear_result'), report])).toBe(report)
+    expect(latestReport({ id: 'VER-001', result: null }, [report])).toBeNull()
   })
 })
 
@@ -56,7 +84,7 @@ describe('pendingFeedback', () => {
 
   it('returns the reviewer comment while the item is still a draft', () => {
     const feedback = pendingFeedback(draft, [requested('Add a timeout.'), makeEntry('propose_item')])
-    expect(feedback).toEqual({ comment: 'Add a timeout.', ts: '2026-11-19T10:00:00Z', actor: 'human' })
+    expect(feedback).toEqual({ comment: 'Add a timeout.', ts: '2026-11-19T10:00:00Z', actor: 'human', attachments: [] })
   })
 
   it('ignores edits made in response and keeps showing the comment', () => {

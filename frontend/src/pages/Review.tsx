@@ -21,6 +21,7 @@ import EmptyState from '../components/EmptyState'
 import RequestChangesDialog from '../components/dialogs/RequestChangesDialog'
 import ErrorAlert from '../components/ErrorAlert'
 import ItemRows from '../components/ItemRow'
+import MethodChip from '../components/MethodChip'
 import RichText from '../components/RichText'
 import SectionCard from '../components/SectionCard'
 import StaleReasonText from '../components/StaleReasonText'
@@ -29,6 +30,7 @@ import TypeIcon from '../components/TypeIcon'
 import { useApi } from '../hooks/useApi'
 import { useHotkeys } from '../hooks/useHotkeys'
 import { TYPE_LABEL } from '../lib/meta'
+import { countsAsPass } from '../lib/tree'
 import { moveSelection, selectionAfterRemoval, staleSummary } from '../lib/review'
 import { MONO } from '../theme'
 import type { Item, ItemDetail } from '../types'
@@ -90,6 +92,7 @@ function Detail({
               {item.title}
             </Typography>
           </Box>
+          <MethodChip method={item.method} />
           <StatusChip status={item.status} />
         </Stack>
 
@@ -124,7 +127,7 @@ function Detail({
       {(item.type === 'req' || item.type === 'spec') && (
         <SectionCard
           title="Verifications"
-          subtitle={verifications.length ? `${verifications.filter((v) => v.result === 'pass').length} of ${verifications.length} pass` : undefined}
+          subtitle={verifications.length ? `${verifications.filter(countsAsPass).length} of ${verifications.length} pass` : undefined}
           flush
         >
           {verifications.length === 0 ? <EmptyState>No verifications yet. This is a traceability gap.</EmptyState> : <ItemRows items={verifications} showResult />}

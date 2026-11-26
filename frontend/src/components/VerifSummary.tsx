@@ -12,7 +12,13 @@ export default function VerifSummary({ stats }: { stats: VerificationStats | nul
   const allPass = stats.pass === stats.total
   const color = stats.fail > 0 ? 'error.main' : allPass ? 'success.main' : 'warning.main'
   const Icon = stats.fail > 0 ? Cancel : allPass ? CheckCircle : Schedule
-  const label = `${stats.pass} of ${stats.total} verifications pass${stats.fail > 0 ? `, ${stats.fail} failing` : ''}`
+  const label = [
+    `${stats.pass} of ${stats.total} verifications pass`,
+    stats.fail > 0 ? `${stats.fail} failing` : '',
+    stats.blocked > 0 ? `${stats.blocked} blocked` : '',
+  ]
+    .filter(Boolean)
+    .join(', ')
   return (
     <Tooltip title={label}>
       <Stack direction="row" spacing={0.5} aria-label={label} sx={{ alignItems: 'center', color }}>

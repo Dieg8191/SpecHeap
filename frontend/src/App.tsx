@@ -10,6 +10,7 @@ import ItemPage from './pages/ItemPage'
 import NextWork from './pages/NextWork'
 import Overview from './pages/Overview'
 import Review from './pages/Review'
+import TestCases from './pages/TestCases'
 import { WorkspaceProvider } from './workspace'
 
 function NotFound() {
@@ -32,6 +33,7 @@ export default function App() {
         <Route element={<AppShell />}>
           <Route index element={<Overview />} />
           <Route path="review" element={<Review />} />
+          <Route path="tests" element={<TestCases />} />
           <Route path="explorer" element={<Explorer />} />
           <Route path="gaps" element={<Gaps />} />
           <Route path="activity" element={<Activity />} />

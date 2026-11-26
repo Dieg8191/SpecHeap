@@ -18,6 +18,22 @@ describe('describeEntry', () => {
     })
   })
 
+  it('says which result was cleared and why', () => {
+    const entry = makeEntry('clear_result', {
+      actor: 'system',
+      details: { previous_result: 'pass', cause: 'stale', previous_evidence: 'seen on staging' },
+    })
+    expect(describeEntry(entry)).toEqual({
+      text: 'result cleared',
+      detail: 'was pass, because of an upstream change · seen on staging',
+    })
+  })
+
+  it('includes the explanation of a blocked report', () => {
+    const entry = makeEntry('report_verification', { details: { result: 'blocked', evidence: 'No environment' } })
+    expect(describeEntry(entry)).toEqual({ text: 'reported blocked', detail: 'No environment' })
+  })
+
   it('describes moves from one parent to another', () => {
     const entry = makeEntry('move_item', { details: { from_parent: 'REQ-001', to_parent: 'REQ-003' } })
     expect(describeEntry(entry)).toEqual({ text: 'moved', detail: 'from REQ-001 to REQ-003' })

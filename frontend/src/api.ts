@@ -10,8 +10,10 @@ import type {
   MoveTargets,
   NextWork,
   Relation,
+  VerificationMethod,
   VerificationResult,
 } from './types'
+import type { Upload } from './lib/evidence'
 
 /** An error returned by the API, using the same codes as the Python core. */
 export class ApiError extends Error {
@@ -91,6 +93,8 @@ export interface NewItem {
   parent_id?: string
   title: string
   body?: string
+  /** Required for verifications. */
+  method?: VerificationMethod
 }
 
 export interface ItemEdit {
@@ -98,12 +102,14 @@ export interface ItemEdit {
   expected_revision: string
   title?: string
   body?: string
+  method?: VerificationMethod
 }
 
 export interface VerificationReport {
   result: VerificationResult
   evidence?: string
   run_ref?: string
+  attachments?: Upload[]
 }
 
 export interface ActivityQuery {
@@ -124,6 +130,8 @@ function queryString(params: Record<string, string | number | undefined>): strin
 
 const itemPath = (id: string, rest: string) => `/api/items/${encodeURIComponent(id)}/${rest}`
 
+export const attachmentUrl = (id: string) => `/api/attachments/${encodeURIComponent(id)}`
+
 export const api = {
   dashboard: () => request<Dashboard>('/api/dashboard'),
   /** A cheap number that grows with every change in the workspace. */
@@ -142,8 +150,8 @@ export const api = {
   updateItem: (id: string, edit: ItemEdit) => send<ItemDetail>('PATCH', `/api/items/${encodeURIComponent(id)}`, edit),
   reportResult: (id: string, report: VerificationReport) =>
     send<ItemDetail>('POST', `/api/items/${encodeURIComponent(id)}/result`, report),
-  requestChanges: (id: string, comment: string) =>
-    send<ItemDetail>('POST', `/api/items/${encodeURIComponent(id)}/request-changes`, { comment }),
+  requestChanges: (id: string, comment: string, attachments: Upload[] = []) =>
+    send<ItemDetail>('POST', `/api/items/${encodeURIComponent(id)}/request-changes`, { comment, attachments }),
   linkTargets: (id: string, relation: Relation) =>
     request<LinkTargets>(itemPath(id, `link-targets${queryString({ relation })}`)),
   addLink: (id: string, relation: Relation, targetId: string) =>

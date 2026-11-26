@@ -2,7 +2,20 @@
 
 export type ItemType = 'epic' | 'feature' | 'req' | 'spec' | 'verification'
 export type Status = 'draft' | 'proposed' | 'approved' | 'implemented' | 'verified' | 'stale'
-export type VerificationResult = 'pass' | 'fail' | 'skipped'
+export type VerificationResult = 'pass' | 'fail' | 'blocked' | 'skipped'
+export type VerificationMethod = 'manual' | 'automated'
+
+/** A stored evidence file; its content is served at `/api/attachments/{id}`. */
+export interface Attachment {
+  id: string
+  item_id: string
+  name: string
+  media_type: string
+  size: number
+  sha256: string
+  actor: string
+  created_at: string
+}
 export type Relation = 'satisfies' | 'verifies'
 
 export interface Item {
@@ -14,6 +27,8 @@ export interface Item {
   body: string
   satisfies: string[]
   verifies: string[]
+  /** Set on verifications only. */
+  method: VerificationMethod | null
   result: VerificationResult | null
   evidence: string
   run_ref: string | null
@@ -57,6 +72,8 @@ export interface ActivityEntry {
   item_id: string | null
   /** Everything else the audit entry recorded: statuses, causes, results... */
   details: Record<string, unknown>
+  /** Evidence files submitted with (or cleared by) this entry. */
+  attachments: Attachment[]
 }
 
 export interface ActivityPage {
@@ -93,6 +110,8 @@ export interface EditImpact {
   returns_to_review: boolean
   /** Dependents that would be marked stale. */
   would_become_stale: string[]
+  /** Verifications that would lose their result and need a new run. */
+  clears_results: string[]
 }
 
 export interface LinkTargets {
@@ -115,6 +134,7 @@ export interface MoveImpact {
   removed_links: { relation: Relation; to: string }[]
   /** Old and new parent whose derived status would change. */
   parent_changes: { id: string; from_status: Status; to_status: Status }[]
+  clears_results: string[]
 }
 
 export interface ItemDetail {
@@ -127,4 +147,6 @@ export interface ItemDetail {
   stale_reason: StaleReason | null
   /** The most recent activity about this item and what it caused. */
   history: ActivityPage
+  /** Every evidence file of this item, oldest first. */
+  attachments: Attachment[]
 }

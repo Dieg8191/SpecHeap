@@ -68,6 +68,17 @@ draft ──▶ proposed ──▶ approved ──▶ implemented ──▶ veri
 | `verified` → `implemented` (a verification is missing a passing result) | | | ✅ derived |
 | anything reviewed → `stale` | | | ✅ derived |
 
+### Test cases
+
+Every verification is **manual** (a person runs it; agents can write it but cannot report its
+result) or **automated**. A result counts only while the verification is approved. Editing or
+moving it, an agent changing what it verifies, or an upstream change clears the result (the
+history keeps it). Agents read the evidence people attach with `get_attachment`.
+
+Upgrading from an earlier version changes the database the first time it is opened: existing
+verifications become automated and nothing else changes. Stop every SpecHeap process first and
+copy `.specheap/` as a backup; older versions cannot open the upgraded database.
+
 Only requirements and specs are implemented and verified; epics, features and verifications stop
 at `approved`.
 
@@ -159,8 +170,9 @@ without a workspace.
 | `get_context`: an item with its ancestors and descendants (the best first call) | `propose_item`: ask for human review |
 | `trace`: up to the epic, down to the proofs | `link_items` / `unlink_items` |
 | `get_history`: recent changes to an item, including a reviewer's comment | `mark_implemented` |
-| `list_gaps` | `report_verification`: pass, fail or skipped, with evidence |
+| `list_gaps` | `report_verification`: pass, fail, blocked or skipped on an approved automated check |
 | `next_work`: approved items ready to build | |
+| `get_attachment`: an evidence file a person attached | |
 
 There is no approval tool. When a reviewer sends an item back, it returns to `draft`; the agent
 reads the comment with `get_history`, revises the item and proposes it again. The server also offers resources (`specheap://overview`,
@@ -181,6 +193,7 @@ Errors are structured (`code`, `message`, `hint`) so an agent can recover on its
 |---|---|
 | **Overview** | Items, requirement coverage, open gaps, a status bar, and previews of the review queue, recent activity and next work. |
 | **Review** | The queue of proposed and stale items. The list is on the left, the selected item on the right. Approve one item or a selection in bulk. A stale item says why: *"REQ-008 was edited by an agent 2 h ago"*. |
+| **Test cases** | Manual checks waiting to be run, plus failed, skipped, passed and unapproved ones. Run them one after another beside the list. |
 | **Explorer** | The full traceability tree, filterable by text and status, with verification progress per requirement. |
 | **Gaps** | Requirements without a spec or verification, unverified specs, failed verifications and stale items. |
 | **Activity** | A timeline of the audit log: who (human, agent or system) did what, and what it set off. Filter by actor or item. |
@@ -201,8 +214,9 @@ their evidence, the item's history and the actions you may take. Light and dark 
   remove those links. Statuses derived from verifications follow.
 - **Move** an item to another parent, keeping its id and everything below it. The dialog shows
   what the move sets off before you save.
-- **Report a result** for a verification, for example a manual check, with its evidence. When all
-  verifications of an implemented requirement pass, it becomes `verified` by itself.
+- **Report a result** on an approved verification: pass, fail, blocked or skipped. Fail and
+  blocked need an explanation, and you can attach screenshots, logs or PDF files. When all
+  verifications of an implemented requirement are approved and pass, it becomes `verified`.
 - **Request changes** on a proposal (in Review, press `r`): it goes back to `draft` with your
   comment, which the author, human or agent, sees on the item and in its history.
 

@@ -4,7 +4,9 @@ import Typography from '@mui/material/Typography'
 import { useState } from 'react'
 import { api } from '../../api'
 import { MAX_COMMENT, commentProblem } from '../../lib/authoring'
+import { evidenceProblems, toUpload } from '../../lib/evidence'
 import type { Item, ItemDetail } from '../../types'
+import EvidenceInput from '../EvidenceInput'
 import FormDialog from './FormDialog'
 
 interface Props {
@@ -17,16 +19,17 @@ interface Props {
 export default function RequestChangesDialog({ item, onClose, onDone }: Props) {
   const [comment, setComment] = useState('')
   const [touched, setTouched] = useState(false)
+  const [files, setFiles] = useState<File[]>([])
   const problem = commentProblem(comment)
 
   async function send() {
-    const detail = await api.requestChanges(item.id, comment.trim())
+    const detail = await api.requestChanges(item.id, comment.trim(), await Promise.all(files.map(toUpload)))
     onDone(detail)
     onClose()
   }
 
   return (
-    <FormDialog title={`Request changes to ${item.id}`} submitLabel="Send back" submitDisabled={problem !== null} onClose={onClose} onSubmit={send}>
+    <FormDialog title={`Request changes to ${item.id}`} submitLabel="Send back" submitDisabled={problem !== null || evidenceProblems(files).length > 0} onClose={onClose} onSubmit={send}>
       <Stack spacing={2.5}>
         <Typography color="text.secondary">
           <b>{item.title}</b> goes back to <b>draft</b>. The author, human or AI agent, reads your comment in its history and proposes it
@@ -46,6 +49,7 @@ export default function RequestChangesDialog({ item, onClose, onDone }: Props) {
           autoFocus
           required
         />
+        {item.type === 'verification' && <EvidenceInput files={files} onChange={setFiles} />}
       </Stack>
     </FormDialog>
   )

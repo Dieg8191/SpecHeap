@@ -14,6 +14,7 @@ import Stack from '@mui/material/Stack'
 import Step from '@mui/material/Step'
 import StepLabel from '@mui/material/StepLabel'
 import Stepper from '@mui/material/Stepper'
+import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 import { useEffect, useMemo, useState } from 'react'
 import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
@@ -34,14 +35,18 @@ import ResultChip from '../components/ResultChip'
 import RichText from '../components/RichText'
 import SectionCard from '../components/SectionCard'
 import StaleReasonText from '../components/StaleReasonText'
+import EvidenceList from '../components/EvidenceList'
+import MethodChip from '../components/MethodChip'
 import StatusChip from '../components/StatusChip'
 import TypeIcon from '../components/TypeIcon'
 import { useApi } from '../hooks/useApi'
-import { CHILD_LABEL, CHILD_TYPES, pendingFeedback } from '../lib/authoring'
+import { CHILD_LABEL, CHILD_TYPES, METHOD_LABEL, latestReport, pendingFeedback } from '../lib/authoring'
 import { relativeTime } from '../lib/activity'
 import { TYPE_LABEL, lifecycleFor } from '../lib/meta'
+import { runBlocker } from '../lib/testcases'
+import { countsAsPass } from '../lib/tree'
 import { MONO } from '../theme'
-import type { Item, ItemDetail, StaleReason } from '../types'
+import type { Attachment, Item, ItemDetail, StaleReason } from '../types'
 import { useWorkspace } from '../workspace'
 
 const CHILD_TITLE: Record<Item['type'], string> = {
@@ -105,6 +110,7 @@ function Details({ item, targets, onChange, onError }: DetailsProps) {
         <Field label="Status">
           <StatusChip status={item.status} />
         </Field>
+        {item.method && <Field label="Method">{METHOD_LABEL[item.method]}</Field>}
         <Field label="Parent">
           {item.parent ? (
             <Link component={RouterLink} to={`/items/${item.parent}`} sx={{ fontFamily: MONO }}>
@@ -123,7 +129,7 @@ function Details({ item, targets, onChange, onError }: DetailsProps) {
   )
 }
 
-function VerificationOutcome({ item }: { item: Item }) {
+function VerificationOutcome({ item, files }: { item: Item; files: Attachment[] }) {
   return (
     <SectionCard title="Latest result" action={<ResultChip result={item.result} size="medium" />}>
       <Stack spacing={1.5}>
@@ -137,8 +143,9 @@ function VerificationOutcome({ item }: { item: Item }) {
             <RichText text={item.evidence} />
           </Field>
         ) : (
-          <Typography color="text.secondary">{item.result ? 'No evidence attached.' : 'This verification has not been run.'}</Typography>
+          <Typography color="text.secondary">{item.result ? 'No evidence text.' : 'This verification has no current result.'}</Typography>
         )}
+        <EvidenceList attachments={files} />
       </Stack>
     </SectionCard>
   )
@@ -159,6 +166,8 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
   }
   const feedback = pendingFeedback(item, history.entries)
   const childTypes = CHILD_TYPES[item.type]
+  const blocker = item.type === 'verification' ? runBlocker(item) : null
+  const resultFiles = latestReport(item, history.entries)?.attachments ?? []
   const needsInput = actions.filter((action) => action.needs_input)
   const simpleActions = actions.filter((action) => !action.needs_input)
 
@@ -211,6 +220,7 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
             <Typography variant="h1" component="h1">
               {item.title}
             </Typography>
+            <MethodChip method={item.method} />
           </Box>
         </Stack>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
@@ -221,9 +231,13 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
             </Button>
           ))}
           {item.type === 'verification' && (
-            <Button variant="outlined" startIcon={<FactCheckIcon />} onClick={() => setDialog('result')}>
-              {item.result ? 'Update result' : 'Report result'}
-            </Button>
+            <Tooltip title={blocker ?? ''}>
+              <span>
+                <Button variant="outlined" startIcon={<FactCheckIcon />} disabled={blocker !== null} onClick={() => setDialog('result')}>
+                  {item.result ? 'Update result' : 'Report result'}
+                </Button>
+              </span>
+            </Tooltip>
           )}
           {childTypes.length > 0 && (
             <Button variant="outlined" startIcon={<AddIcon />} onClick={() => setDialog('add')}>
@@ -245,6 +259,9 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
         <Alert severity="info">
           <AlertTitle>Changes requested</AlertTitle>
           <Box sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{feedback.comment}</Box>
+          <Box sx={{ my: 1 }}>
+            <EvidenceList attachments={feedback.attachments} />
+          </Box>
           <Typography variant="caption" color="text.secondary">
             {feedback.actor === 'human' ? 'A reviewer' : feedback.actor} · {relativeTime(feedback.ts)}. Fix it and propose it again.
           </Typography>
@@ -259,12 +276,15 @@ function ItemView({ detail, onChange }: { detail: ItemDetail; onChange: (detail:
             {item.body ? <RichText text={item.body} ears={item.type === 'req'} /> : <Typography color="text.secondary">No description.</Typography>}
           </SectionCard>
 
-          {item.type === 'verification' && <VerificationOutcome item={item} />}
+          {item.type === 'verification' && blocker && (
+            <Alert severity="info">A result cannot be reported yet. {blocker}</Alert>
+          )}
+          {item.type === 'verification' && <VerificationOutcome item={item} files={resultFiles} />}
 
           {showsVerifications && (
             <SectionCard
               title="Verifications"
-              subtitle={verifications.length ? `${verifications.filter((v) => v.result === 'pass').length} of ${verifications.length} pass` : undefined}
+              subtitle={verifications.length ? `${verifications.filter(countsAsPass).length} of ${verifications.length} pass` : undefined}
               flush
             >
               {verifications.length === 0 ? <EmptyState>No verifications yet. This is a traceability gap.</EmptyState> : <ItemRows items={verifications} showResult />}

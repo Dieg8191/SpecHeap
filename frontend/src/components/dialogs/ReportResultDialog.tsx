@@ -1,11 +1,12 @@
 import Stack from '@mui/material/Stack'
 import TextField from '@mui/material/TextField'
-import ToggleButton from '@mui/material/ToggleButton'
-import ToggleButtonGroup from '@mui/material/ToggleButtonGroup'
 import Typography from '@mui/material/Typography'
 import { useState } from 'react'
 import { api } from '../../api'
+import { resultProblem } from '../../lib/authoring'
+import { evidenceProblems, toUpload } from '../../lib/evidence'
 import type { Item, ItemDetail, VerificationResult } from '../../types'
+import ResultFields from '../ResultFields'
 import FormDialog from './FormDialog'
 
 interface Props {
@@ -16,47 +17,32 @@ interface Props {
 
 /** Record the outcome of running a verification, for example a manual check. */
 export default function ReportResultDialog({ item, onClose, onSaved }: Props) {
-  const [result, setResult] = useState<VerificationResult>(item.result ?? 'pass')
+  const [result, setResult] = useState<VerificationResult | null>(null)
   const [evidence, setEvidence] = useState('')
+  const [files, setFiles] = useState<File[]>([])
   const [runRef, setRunRef] = useState('')
+  const invalid = resultProblem(result, evidence) !== null || evidenceProblems(files).length > 0
 
   async function save() {
+    if (result === null) return
     const detail = await api.reportResult(item.id, {
       result,
       evidence: evidence.trim() || undefined,
       run_ref: runRef.trim() || undefined,
+      attachments: await Promise.all(files.map(toUpload)),
     })
     onSaved(detail)
     onClose()
   }
 
   return (
-    <FormDialog title={`Report a result for ${item.id}`} submitLabel="Save result" onClose={onClose} onSubmit={save}>
+    <FormDialog title={`Report a result for ${item.id}`} submitLabel="Save result" submitDisabled={invalid} onClose={onClose} onSubmit={save} maxWidth="md">
       <Stack spacing={2.5}>
         <Typography color="text.secondary">
           When every verification of an implemented requirement or spec passes, it becomes <b>verified</b> automatically; a failure
           sends a verified item back to review.
         </Typography>
-        <ToggleButtonGroup exclusive size="small" value={result} onChange={(_, value: VerificationResult | null) => value && setResult(value)} aria-label="Result">
-          <ToggleButton value="pass" color="success">
-            Pass
-          </ToggleButton>
-          <ToggleButton value="fail" color="error">
-            Fail
-          </ToggleButton>
-          <ToggleButton value="skipped">Skipped</ToggleButton>
-        </ToggleButtonGroup>
-        <TextField
-          label="Evidence"
-          value={evidence}
-          onChange={(event) => setEvidence(event.target.value)}
-          multiline
-          minRows={4}
-          maxRows={12}
-          fullWidth
-          autoFocus
-          helperText="What you checked and what you saw. Shown on the verification page."
-        />
+        <ResultFields result={result} onResult={setResult} evidence={evidence} onEvidence={setEvidence} files={files} onFiles={setFiles} />
         <TextField
           label="Run reference"
           value={runRef}

@@ -4,6 +4,7 @@ export interface VerificationStats {
   total: number
   pass: number
   fail: number
+  blocked: number
 }
 
 export interface TreeNode {
@@ -31,6 +32,11 @@ export function gapLabels(gaps: Gaps): Map<string, string[]> {
   return labels
 }
 
+/** Only an approved verification proves anything. */
+export function countsAsPass(verification: Pick<Item, 'status' | 'result'>): boolean {
+  return verification.status === 'approved' && verification.result === 'pass'
+}
+
 /** Verification results per requirement or spec, counting both parents and `verifies` links. */
 export function verificationStats(items: Item[]): Map<string, VerificationStats> {
   const stats = new Map<string, VerificationStats>()
@@ -38,10 +44,11 @@ export function verificationStats(items: Item[]): Map<string, VerificationStats>
     if (verification.type !== 'verification') continue
     const targets = new Set([...(verification.parent ? [verification.parent] : []), ...verification.verifies])
     for (const target of targets) {
-      const entry = stats.get(target) ?? { total: 0, pass: 0, fail: 0 }
+      const entry = stats.get(target) ?? { total: 0, pass: 0, fail: 0, blocked: 0 }
       entry.total += 1
-      if (verification.result === 'pass') entry.pass += 1
+      if (countsAsPass(verification)) entry.pass += 1
       if (verification.result === 'fail') entry.fail += 1
+      if (verification.result === 'blocked') entry.blocked += 1
       stats.set(target, entry)
     }
   }

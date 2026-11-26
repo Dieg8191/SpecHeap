@@ -4,8 +4,9 @@ import ToggleButtonGroup from '@mui/material/ToggleButtonGroup'
 import Typography from '@mui/material/Typography'
 import { useState } from 'react'
 import { api } from '../../api'
-import { CHILD_LABEL, CHILD_TYPES, titleProblem } from '../../lib/authoring'
-import type { Item, ItemDetail, ItemType } from '../../types'
+import { CHILD_LABEL, CHILD_TYPES, methodProblem, titleProblem } from '../../lib/authoring'
+import type { Item, ItemDetail, ItemType, VerificationMethod } from '../../types'
+import MethodToggle from '../MethodToggle'
 import FormDialog from './FormDialog'
 import ItemFields from './ItemFields'
 
@@ -21,10 +22,17 @@ export default function AddChildDialog({ parent, onClose, onCreated }: Props) {
   const [type, setType] = useState<ItemType>(options[0])
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
-  const problem = titleProblem(title)
+  const [method, setMethod] = useState<VerificationMethod | null>(null)
+  const problem = titleProblem(title) ?? methodProblem(type, method)
 
   async function create() {
-    const detail = await api.createItem({ type, parent_id: parent.id, title: title.trim(), body })
+    const detail = await api.createItem({
+      type,
+      parent_id: parent.id,
+      title: title.trim(),
+      body,
+      method: type === 'verification' ? (method ?? undefined) : undefined,
+    })
     onCreated(detail)
     onClose()
   }
@@ -52,6 +60,8 @@ export default function AddChildDialog({ parent, onClose, onCreated }: Props) {
             ))}
           </ToggleButtonGroup>
         )}
+
+        {type === 'verification' && <MethodToggle value={method} onChange={setMethod} />}
 
         <ItemFields
           title={title}

@@ -29,6 +29,7 @@ export function previewOf(impact: MoveImpact): MovePreview {
         (link) => `The “${RELATION_FIELD[link.relation]}” link to ${link.to} is removed: it becomes the parent.`,
       ),
       ...impact.parent_changes.map((change) => `${change.id} changes from ${change.from_status} to ${change.to_status}.`),
+      ...impact.clears_results.map((id) => `${id} loses its result and needs a new run.`),
     ],
   }
 }

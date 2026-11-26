@@ -17,6 +17,18 @@ function transition(details: Record<string, unknown>): string | undefined {
   return from && to ? `${from} → ${to}` : undefined
 }
 
+const CLEAR_CAUSES: Record<string, string> = {
+  edit: 'an edit',
+  move: 'a move',
+  relink: 'a link change',
+  stale: 'an upstream change',
+}
+
+function shorten(text: string | undefined): string | undefined {
+  if (!text) return undefined
+  return text.length > 140 ? `${text.slice(0, 137)}…` : text
+}
+
 /** A human-readable description of an audit entry. */
 export function describeEntry(entry: ActivityEntry): DescribedEntry {
   const d = entry.details
@@ -38,10 +50,8 @@ export function describeEntry(entry: ActivityEntry): DescribedEntry {
       return { text: 'proposed for review', detail: transition(d) }
     case 'approve_item':
       return { text: 'approved', detail: transition(d) }
-    case 'request_changes': {
-      const comment = asString(d.comment)
-      return { text: 'requested changes', detail: comment ? (comment.length > 140 ? `${comment.slice(0, 137)}…` : comment) : undefined }
-    }
+    case 'request_changes':
+      return { text: 'requested changes', detail: shorten(asString(d.comment)) }
     case 'mark_implemented':
       return { text: 'marked as implemented', detail: asString(d.evidence) ?? transition(d) }
     case 'link_items':
@@ -50,7 +60,14 @@ export function describeEntry(entry: ActivityEntry): DescribedEntry {
       return { text: 'unlinked', detail: `${asString(d.relation) ?? 'link'} ${asString(d.to) ?? ''}`.trim() }
     case 'report_verification': {
       const result = asString(d.result) ?? 'a result'
-      return { text: `reported ${result}`, detail: asString(d.run_ref) }
+      const parts = [asString(d.run_ref), shorten(asString(d.evidence))].filter(Boolean)
+      return { text: `reported ${result}`, detail: parts.length ? parts.join(' · ') : undefined }
+    }
+    case 'clear_result': {
+      const previous = asString(d.previous_result) ?? 'a result'
+      const cause = CLEAR_CAUSES[asString(d.cause) ?? ''] ?? 'a change'
+      const evidence = shorten(asString(d.previous_evidence))
+      return { text: 'result cleared', detail: `was ${previous}, because of ${cause}${evidence ? ` · ${evidence}` : ''}` }
     }
     case 'mark_stale': {
       const cause = asString(d.caused_by)

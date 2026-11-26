@@ -13,6 +13,7 @@ function item(id: string, type: Item['type'], parent: string | null = null): Ite
     body: '',
     satisfies: [],
     verifies: [],
+    method: type === 'verification' ? 'automated' : null,
     result: null,
     evidence: '',
     run_ref: null,
@@ -66,13 +67,27 @@ function sample(): Item[] {
   ]
 }
 
+/** The sample with its verifications approved, so that their passes count. */
+function approvedSample(): Item[] {
+  return sample().map((i): Item => (i.type === 'verification' ? { ...i, status: 'approved' } : i))
+}
+
 describe('verificationStats', () => {
   it('counts results for parents and linked targets', () => {
-    const stats = verificationStats(sample())
-    expect(stats.get('REQ-001')).toEqual({ total: 2, pass: 1, fail: 1 })
-    expect(stats.get('SPEC-001')).toEqual({ total: 1, pass: 1, fail: 0 })
-    expect(stats.get('REQ-002')).toEqual({ total: 1, pass: 0, fail: 0 })
+    const stats = verificationStats(approvedSample())
+    expect(stats.get('REQ-001')).toEqual({ total: 2, pass: 1, fail: 1, blocked: 0 })
+    expect(stats.get('SPEC-001')).toEqual({ total: 1, pass: 1, fail: 0, blocked: 0 })
+    expect(stats.get('REQ-002')).toEqual({ total: 1, pass: 0, fail: 0, blocked: 0 })
     expect(stats.has('FEAT-001')).toBe(false)
+  })
+
+  it('counts blocked results, and passes only from approved verifications', () => {
+    const items: Item[] = [
+      item('REQ-001', 'req'),
+      { ...item('VER-001', 'verification', 'REQ-001'), status: 'proposed', result: 'pass' },
+      { ...item('VER-002', 'verification', 'REQ-001'), status: 'approved', result: 'blocked' },
+    ]
+    expect(verificationStats(items).get('REQ-001')).toEqual({ total: 2, pass: 0, fail: 0, blocked: 1 })
   })
 
   it('does not count a verification twice when it links to its own parent', () => {
@@ -81,11 +96,11 @@ describe('verificationStats', () => {
   })
 
   it('attaches stats to tree nodes', () => {
-    const items = sample()
+    const items = approvedSample()
     const tree = buildTree(items, new Map(), verificationStats(items))
     const req = tree[0].children[0].children[0]
     expect(req.item.id).toBe('REQ-001')
-    expect(req.stats).toEqual({ total: 2, pass: 1, fail: 1 })
+    expect(req.stats).toEqual({ total: 2, pass: 1, fail: 1, blocked: 0 })
   })
 })
 

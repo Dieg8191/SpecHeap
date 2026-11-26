@@ -12,6 +12,7 @@ import { MAX_TITLE, titleProblem } from '../../lib/authoring'
 import { MONO } from '../../theme'
 import type { Item, ItemDetail } from '../../types'
 import { useWorkspaceData } from '../../workspace'
+import MethodToggle from '../MethodToggle'
 import FormDialog from './FormDialog'
 
 const SHOWN_DEPENDENTS = 6
@@ -31,6 +32,7 @@ export default function EditItemDialog({ item, onClose, onSaved }: Props) {
   const { items } = useWorkspaceData()
   const [title, setTitle] = useState(item.title)
   const [body, setBody] = useState(item.body)
+  const [method, setMethod] = useState(item.method)
   const [revision, setRevision] = useState(item.revision)
   const [theirs, setTheirs] = useState<Item | null>(null)
   // The item (and so its impact) can change while the dialog is open, for example when an agent
@@ -39,13 +41,15 @@ export default function EditItemDialog({ item, onClose, onSaved }: Props) {
 
   const titles = useMemo(() => new Map(items.map((i) => [i.id, i.title])), [items])
   const problem = titleProblem(title)
-  const changed = title.trim() !== item.title || body !== item.body
+  const changed = title.trim() !== item.title || body !== item.body || method !== item.method
+  const cleared = impact.data?.clears_results ?? []
   const dependents = impact.data?.would_become_stale ?? []
 
   async function save() {
     const edit: ItemEdit = { expected_revision: revision }
     if (title.trim() !== item.title) edit.title = title.trim()
     if (body !== item.body) edit.body = body
+    if (method && method !== item.method) edit.method = method
     try {
       const detail = await api.updateItem(item.id, edit)
       onSaved(detail)
@@ -109,6 +113,18 @@ export default function EditItemDialog({ item, onClose, onSaved }: Props) {
             )}
           </Alert>
         )}
+
+        {cleared.length > 0 && (
+          <Alert severity="warning">
+            <AlertTitle>
+              {cleared.length === 1 ? 'A test case will need a new run' : `${cleared.length} test cases will need a new run`}
+            </AlertTitle>
+            Saving clears the result of {cleared.slice(0, SHOWN_DEPENDENTS).join(', ')}
+            {cleared.length > SHOWN_DEPENDENTS && ` and ${cleared.length - SHOWN_DEPENDENTS} more`}. The history keeps it.
+          </Alert>
+        )}
+
+        {item.type === 'verification' && <MethodToggle value={method} onChange={setMethod} />}
 
         <TextField
           label="Title"

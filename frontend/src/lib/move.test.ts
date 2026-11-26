@@ -11,6 +11,7 @@ const impact = (overrides: Partial<MoveImpact> = {}): MoveImpact => ({
   would_become_stale: [],
   removed_links: [],
   parent_changes: [],
+  clears_results: [],
   ...overrides,
 })
 
@@ -35,6 +36,10 @@ describe('previewOf', () => {
     const preview = previewOf(impact({ would_become_stale: many }))
     expect(preview.stale).toEqual(many.slice(0, 6))
     expect(preview.moreStale).toBe(3)
+  })
+
+  it('lists the results that will need a new run', () => {
+    expect(previewOf(impact({ clears_results: ['VER-001'] })).notes).toEqual(['VER-001 loses its result and needs a new run.'])
   })
 
   it('explains removed links and parent status changes', () => {
