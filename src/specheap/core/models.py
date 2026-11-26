@@ -38,7 +38,17 @@ class VerificationResult(StrEnum):
 
     PASS = "pass"
     FAIL = "fail"
+    BLOCKED = "blocked"
+    """The check could not be run (missing environment, an earlier failure...)."""
     SKIPPED = "skipped"
+    """Someone decided not to run it."""
+
+
+class VerificationMethod(StrEnum):
+    """Who performs a verification."""
+
+    MANUAL = "manual"
+    AUTOMATED = "automated"
 
 
 class Actor(StrEnum):
@@ -117,6 +127,8 @@ class Item(BaseModel):
     body: str = ""
     satisfies: list[str] = Field(default_factory=list)
     verifies: list[str] = Field(default_factory=list)
+    # Only for verifications, which must declare it.
+    method: VerificationMethod | None = None
     # Only meaningful for verifications: the latest reported run.
     result: VerificationResult | None = None
     evidence: str = ""
@@ -126,6 +138,10 @@ class Item(BaseModel):
     def _consistent(self) -> Item:
         if self.type is not ItemType.VERIFICATION and self.result is not None:
             raise ValueError("Only verifications can carry a result.")
+        if (self.type is ItemType.VERIFICATION) != (self.method is not None):
+            raise ValueError(
+                "A verification needs a method (manual or automated); other items have none."
+            )
         id_type, _ = parse_id(self.id)
         if id_type is not self.type:
             raise ValueError(f"Identifier {self.id} does not belong to a {self.type.value}.")

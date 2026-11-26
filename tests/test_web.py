@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
 
-from specheap.core.models import Actor, ItemType, Status, VerificationResult
+from specheap.core.models import Actor, ItemType, Status, VerificationMethod, VerificationResult
 from specheap.core.ports import Storage
 from specheap.core.service import Service
 from specheap.web import create_app, frontend_built
+from tests.helpers import approve_check, run_check
 
 TOKEN = "test-token"
 CSRF = {"X-CSRF-Token": TOKEN}
@@ -45,7 +47,9 @@ def seed(agent: Service) -> None:
         ItemType.REQ, "Lock after failures", parent_id=feat.id, body="WHEN 3 failures, LOCK."
     )
     agent.create_item(ItemType.SPEC, "Counter", parent_id=req.id)
-    agent.create_item(ItemType.VERIFICATION, "Lockout test", parent_id=req.id)
+    agent.create_item(
+        ItemType.VERIFICATION, "Lockout test", parent_id=req.id, method=VerificationMethod.AUTOMATED
+    )
     agent.create_item(ItemType.REQ, "Password reset", parent_id=feat.id)
     agent.propose_item(req.id)
 
@@ -99,14 +103,19 @@ def test_item_detail(client: TestClient, agent: Service) -> None:
 
 def test_downstream_excludes_direct_children(client: TestClient, agent: Service) -> None:
     seed(agent)
-    agent.create_item(ItemType.VERIFICATION, "Counter test", parent_id="SPEC-001")
+    agent.create_item(
+        ItemType.VERIFICATION,
+        "Counter test",
+        parent_id="SPEC-001",
+        method=VerificationMethod.AUTOMATED,
+    )
     data = client.get("/api/items/REQ-001").json()
     assert [d["id"] for d in data["downstream"]] == ["VER-002"]
 
 
 def test_verification_detail_carries_result(client: TestClient, agent: Service) -> None:
     seed(agent)
-    agent.report_verification("VER-001", VerificationResult.FAIL, evidence="boom", run_ref="run-7")
+    run_check(agent, "VER-001", VerificationResult.FAIL, evidence="boom", run_ref="run-7")
     item = client.get("/api/items/VER-001").json()["item"]
     assert (item["result"], item["evidence"], item["run_ref"]) == ("fail", "boom", "run-7")
 
@@ -339,6 +348,7 @@ def test_editing_a_reviewed_item_returns_it_to_review_and_stales_dependents(
         "status_after_edit": "proposed",
         "returns_to_review": True,
         "would_become_stale": ["SPEC-001"],
+        "clears_results": [],
     }
     revision = agent.get_item("REQ-001").revision
     client.patch(
@@ -348,9 +358,7 @@ def test_editing_a_reviewed_item_returns_it_to_review_and_stales_dependents(
     assert agent.get_item("SPEC-001").status is Status.STALE  # Exactly what the preview said.
 
 
-def test_a_stale_revision_is_a_409_with_the_current_one(
-    client: TestClient, agent: Service
-) -> None:
+def test_a_stale_revision_is_a_409_with_the_current_one(client: TestClient, agent: Service) -> None:
     seed(agent)
     old = agent.get_item("REQ-002").revision
     agent.update_item("REQ-002", {"title": "Edited elsewhere"}, old)
@@ -391,6 +399,7 @@ def test_edit_cannot_change_managed_fields(client: TestClient, agent: Service) -
 
 def test_report_a_verification_result(client: TestClient, agent: Service) -> None:
     seed(agent)
+    approve_check(agent, "VER-001")
     response = post(
         client,
         "/api/items/VER-001/result",
@@ -511,9 +520,7 @@ def test_write_endpoints_reject_foreign_hosts(
 # --------------------------------------------------------------------- actions
 
 
-def test_human_approves_and_response_reflects_new_state(
-    client: TestClient, agent: Service
-) -> None:
+def test_human_approves_and_response_reflects_new_state(client: TestClient, agent: Service) -> None:
     seed(agent)
     response = act(client, "REQ-001", "approve")
     assert response.status_code == 200
@@ -658,9 +665,7 @@ def test_add_and_remove_a_link(
     client: TestClient, agent: Service, source: str, relation: str, target: str
 ) -> None:
     seed(agent)
-    added = post(
-        client, f"/api/items/{source}/links", {"relation": relation, "target_id": target}
-    )
+    added = post(client, f"/api/items/{source}/links", {"relation": relation, "target_id": target})
     assert added.status_code == 200
     assert added.json()["item"][relation] == [target]
     assert [t["id"] for t in added.json()["targets"]] == [target]
@@ -785,6 +790,7 @@ def test_move_preview_and_move(client: TestClient, agent: Service) -> None:
         "would_become_stale": [],
         "removed_links": [],
         "parent_changes": [],
+        "clears_results": [],
     }
     assert agent.change_version() == version
 
@@ -840,3 +846,140 @@ def test_move_impact_errors(client: TestClient, agent: Service) -> None:
         response = client.get(f"/api/items/{item_id}/move-impact", params=params)
         assert response.status_code == status
     assert client.get("/api/items/SPEC-099/move-targets").status_code == 404
+
+
+# ------------------------------------------------------- test cases, evidence
+
+
+def encoded(name: str, data: bytes) -> dict[str, str]:
+    return {"name": name, "content_base64": base64.b64encode(data).decode("ascii")}
+
+
+def test_create_and_edit_carry_the_method(client: TestClient, agent: Service) -> None:
+    seed(agent)
+    created = post(
+        client,
+        "/api/items",
+        {"type": "verification", "parent_id": "REQ-001", "title": "M", "method": "manual"},
+    )
+    assert created.status_code == 201 and created.json()["item"]["method"] == "manual"
+    item = created.json()["item"]
+    edited = client.patch(
+        f"/api/items/{item['id']}",
+        json={"expected_revision": item["revision"], "method": "automated"},
+        headers=CSRF,
+    )
+    assert edited.json()["item"]["method"] == "automated"
+    for payload in (
+        {"type": "verification", "parent_id": "REQ-001", "title": "none"},
+        {"type": "verification", "parent_id": "REQ-001", "title": "bad", "method": "magic"},
+    ):
+        assert post(client, "/api/items", payload).status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "media_type", "disposition"),
+    [
+        ("shot.png", b"\x89PNG\r\n\x1a\nrest", "image/png", "inline"),
+        ("report.pdf", b"%PDF-1.7", "application/pdf", "attachment"),
+        ("page.html", b"<script>alert(1)</script>", "text/plain; charset=utf-8", "attachment"),
+    ],
+)
+def test_evidence_is_served_as_inert_content(
+    client: TestClient,
+    agent: Service,
+    name: str,
+    data: bytes,
+    media_type: str,
+    disposition: str,
+) -> None:
+    seed(agent)
+    approve_check(agent, "VER-001")
+    response = post(
+        client,
+        "/api/items/VER-001/result",
+        {"result": "blocked", "evidence": "why", "attachments": [encoded(name, data)]},
+    )
+    assert response.status_code == 200
+    (found,) = response.json()["attachments"]
+    assert "data" not in found
+    assert response.json()["history"]["entries"][0]["attachments"][0]["id"] == found["id"]
+
+    served = client.get(f"/api/attachments/{found['id']}")
+    assert served.status_code == 200 and served.content == data
+    assert served.headers["content-type"] == media_type
+    assert served.headers["content-disposition"].startswith(f"{disposition}; filename")
+    assert served.headers["content-security-policy"] == "default-src 'none'; sandbox"
+    assert served.headers["x-content-type-options"] == "nosniff"
+    foreign = client.get(f"/api/attachments/{found['id']}", headers={"Host": "evil.example"})
+    assert foreign.status_code == 400
+
+
+def test_unknown_attachment_is_a_404(client: TestClient) -> None:
+    response = client.get("/api/attachments/nope")
+    assert response.status_code == 404 and response.json()["error"]["code"] == "NOT_FOUND"
+
+
+def test_request_changes_accepts_evidence(client: TestClient, agent: Service) -> None:
+    seed(agent)
+    agent.propose_item("VER-001")
+    response = post(
+        client,
+        "/api/items/VER-001/request-changes",
+        {"comment": "Wrong", "attachments": [encoded("a.txt", b"log")]},
+    )
+    assert response.status_code == 200 and len(response.json()["attachments"]) == 1
+
+
+@pytest.mark.parametrize(
+    "attachments",
+    [
+        "no",
+        [{"name": "a"}],
+        [{"name": "a", "content_base64": "***"}],
+        [encoded("x.exe", b"MZ\x00")],
+        [encoded(f"{n}.txt", b"x") for n in range(6)],
+    ],
+)
+def test_bad_attachments_change_nothing(
+    client: TestClient, agent: Service, attachments: object
+) -> None:
+    seed(agent)
+    approve_check(agent, "VER-001")
+    version = agent.change_version()
+    response = post(
+        client, "/api/items/VER-001/result", {"result": "pass", "attachments": attachments}
+    )
+    assert (response.status_code, response.json()["error"]["code"]) == (400, "VALIDATION_ERROR")
+    assert agent.change_version() == version
+
+
+def test_a_huge_request_is_a_413(client: TestClient, agent: Service) -> None:
+    seed(agent)
+    response = client.post(
+        "/api/items/VER-001/result",
+        content=b"x" * (40 * 1024 * 1024 + 1),
+        headers={**CSRF, "Content-Type": "application/json"},
+    )
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "REQUEST_TOO_LARGE"
+
+
+@pytest.mark.parametrize(
+    ("payload", "status"),
+    [({"result": "blocked"}, 400), ({"result": "fail", "evidence": "  "}, 400)],
+)
+def test_rejections_need_evidence_over_http(
+    client: TestClient, agent: Service, payload: dict[str, str], status: int
+) -> None:
+    seed(agent)
+    approve_check(agent, "VER-001")
+    assert post(client, "/api/items/VER-001/result", payload).status_code == status
+
+
+def test_reporting_on_an_unapproved_verification_is_a_409(
+    client: TestClient, agent: Service
+) -> None:
+    seed(agent)
+    response = post(client, "/api/items/VER-001/result", {"result": "pass"})
+    assert (response.status_code, response.json()["error"]["code"]) == (409, "INVALID_TRANSITION")

@@ -14,11 +14,14 @@ though it targets local use:
 
 from __future__ import annotations
 
+import base64
+import binascii
 import secrets
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from pydantic import BaseModel
 from starlette.applications import Starlette
@@ -29,12 +32,27 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
+from specheap.core.attachments import (
+    IMAGE_TYPES,
+    MAX_ATTACHMENTS,
+    TEXT_TYPE,
+    Attachment,
+    NewAttachment,
+)
 from specheap.core.errors import SpecHeapError, ValidationFailedError
-from specheap.core.models import Actor, Item, ItemType, Status, VerificationResult
+from specheap.core.models import (
+    Actor,
+    Item,
+    ItemType,
+    Status,
+    VerificationMethod,
+    VerificationResult,
+)
 from specheap.core.ports import Storage
 from specheap.core.schemas import ItemDTO, to_dtos
 from specheap.core.service import (
     MAX_COMMENT_LENGTH,
+    MAX_EVIDENCE_CHARS,
     ActivityPage,
     Gaps,
     MoveImpact,
@@ -46,7 +64,8 @@ from specheap.core.service import (
 HISTORY_PREVIEW = 15
 MAX_PAGE_SIZE = 200
 MAX_BODY_CHARS = 100_000
-MAX_EVIDENCE_CHARS = 20_000
+# Room for five base64 files of 5 MB plus the other fields.
+MAX_REQUEST_BYTES = 40 * 1024 * 1024
 MAX_RUN_REF_CHARS = 200
 _ACTORS = frozenset(actor.value for actor in Actor)
 
@@ -67,7 +86,12 @@ FRONTEND_MISSING = (
 )
 
 # Error codes that map to something other than a generic 409 conflict.
-_STATUS_FOR_CODE = {"NOT_FOUND": 404, "FORBIDDEN_FOR_AGENT": 403, "VALIDATION_ERROR": 400}
+_STATUS_FOR_CODE = {
+    "NOT_FOUND": 404,
+    "FORBIDDEN_FOR_AGENT": 403,
+    "VALIDATION_ERROR": 400,
+    "REQUEST_TOO_LARGE": 413,
+}
 
 
 @dataclass(frozen=True)
@@ -140,6 +164,8 @@ class ItemDetail(BaseModel):
     stale_reason: StaleReason | None
     history: ActivityPage
     """The most recent activity about this item and what it caused."""
+    attachments: list[Attachment]
+    """Every evidence file of this item, oldest first."""
 
 
 class NextWork(BaseModel):
@@ -168,7 +194,7 @@ class SecurityHeaders(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         response = await call_next(request)
-        response.headers["Content-Security-Policy"] = _CSP
+        response.headers.setdefault("Content-Security-Policy", _CSP)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -188,11 +214,66 @@ def _error(code: str, message: str, status_code: int, **extra: Any) -> JSONRespo
     return JSONResponse({"error": {"code": code, "message": message, **extra}}, status_code)
 
 
+class _TooLarge(SpecHeapError):
+    code = "REQUEST_TOO_LARGE"
+
+    def __init__(self) -> None:
+        super().__init__(
+            f"The request is larger than {MAX_REQUEST_BYTES // (1024 * 1024)} MB.",
+            hint="Attach fewer or smaller files.",
+        )
+
+
+def _attachments(body: dict[str, Any]) -> list[NewAttachment]:
+    """The files of a JSON body: ``[{"name": ..., "content_base64": ...}]``."""
+    raw = body.get("attachments", [])
+    if not isinstance(raw, list) or len(raw) > MAX_ATTACHMENTS:
+        raise ValidationFailedError(
+            f"'attachments' must be a list of at most {MAX_ATTACHMENTS} files.",
+            field="attachments",
+        )
+    files: list[NewAttachment] = []
+    for entry in raw:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        content = entry.get("content_base64") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not isinstance(content, str):
+            raise ValidationFailedError(
+                "Each attachment needs a 'name' and 'content_base64'.", field="attachments"
+            )
+        try:
+            data = base64.b64decode(content, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValidationFailedError(
+                f"The content of '{name}' is not valid base64.", field="attachments"
+            ) from None
+        files.append(NewAttachment(name=name, data=data))
+    return files
+
+
+def _method(body: dict[str, Any]) -> VerificationMethod | None:
+    text = _text(body, "method", required=False, max_length=20)
+    if text is None:
+        return None
+    try:
+        return VerificationMethod(text)
+    except ValueError:
+        raise ValidationFailedError(
+            f"Unknown method: {text!r}.",
+            hint=f"Use one of: {', '.join(m.value for m in VerificationMethod)}.",
+            field="method",
+        ) from None
+
+
 def _domain_error(exc: SpecHeapError) -> JSONResponse:
     return JSONResponse({"error": exc.to_dict()}, _STATUS_FOR_CODE.get(exc.code, 409))
 
 
 async def _json_body(request: Request) -> dict[str, Any]:
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_REQUEST_BYTES:
+        raise _TooLarge()
+    if len(await request.body()) > MAX_REQUEST_BYTES:
+        raise _TooLarge()
     try:
         body = await request.json()
     except ValueError:
@@ -200,7 +281,7 @@ async def _json_body(request: Request) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise ValidationFailedError(
             "The request body must be a JSON object.",
-            hint="Send Content-Type: application/json with an object such as {\"title\": \"...\"}.",
+            hint='Send Content-Type: application/json with an object such as {"title": "..."}.',
         )
     return body
 
@@ -270,13 +351,12 @@ def create_app(
             downstream=to_dtos([i for i in context.descendants if i.id not in child_ids]),
             targets=to_dtos([service.get_item(t) for t in (*item.satisfies, *item.verifies)]),
             actions=[
-                ActionView(
-                    slug=a.slug, label=a.label, style=a.style, needs_input=a.needs_input
-                )
+                ActionView(slug=a.slug, label=a.label, style=a.style, needs_input=a.needs_input)
                 for a in actions_for(item)
             ],
             stale_reason=service.stale_reasons().get(item_id),
             history=service.get_activity(item_id=item_id, limit=HISTORY_PREVIEW),
+            attachments=service.attachments_for(item_id),
         )
 
     def csrf_error(request: Request) -> JSONResponse | None:
@@ -375,6 +455,7 @@ def create_app(
                 _text(body, "title", required=True, max_length=200) or "",
                 parent_id=_text(body, "parent_id", required=False, max_length=20),
                 body=_text(body, "body", required=False, max_length=MAX_BODY_CHARS) or "",
+                method=_method(body),
             )
             return _json(detail(created.id), 201)
         except SpecHeapError as exc:
@@ -394,8 +475,12 @@ def create_app(
                 patch["title"] = title
             if text is not None:
                 patch["body"] = text
+            if (method := _method(body)) is not None:
+                patch["method"] = method.value
             if not patch:
-                raise ValidationFailedError("Nothing to update.", hint="Provide title and/or body.")
+                raise ValidationFailedError(
+                    "Nothing to update.", hint="Provide title, body and/or method."
+                )
             service.update_item(item_id, patch, revision or "")
             return _json(detail(item_id))
         except SpecHeapError as exc:
@@ -429,6 +514,7 @@ def create_app(
                 or "",
                 run_ref=_text(body, "run_ref", required=False, max_length=MAX_RUN_REF_CHARS)
                 or None,
+                attachments=_attachments(body),
             )
             return _json(detail(item_id))
         except SpecHeapError as exc:
@@ -441,7 +527,7 @@ def create_app(
         try:
             body = await _json_body(request)
             comment = _text(body, "comment", required=True, max_length=MAX_COMMENT_LENGTH)
-            service.request_changes(item_id, comment or "")
+            service.request_changes(item_id, comment or "", _attachments(body))
             return _json(detail(item_id))
         except SpecHeapError as exc:
             return _domain_error(exc)
@@ -511,6 +597,25 @@ def create_app(
         except SpecHeapError as exc:
             return _domain_error(exc)
 
+    async def attachment(request: Request) -> Response:
+        try:
+            found, data = service.get_attachment(request.path_params["attachment_id"])
+        except SpecHeapError as exc:
+            return _domain_error(exc)
+        disposition = "inline" if found.media_type in IMAGE_TYPES else "attachment"
+        media_type = found.media_type
+        if media_type == TEXT_TYPE:
+            media_type = f"{TEXT_TYPE}; charset=utf-8"
+        return Response(
+            data,
+            headers={
+                "Content-Type": media_type,
+                "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(found.name)}",
+                # Nothing in an uploaded file may run, whatever it contains.
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+            },
+        )
+
     async def api_not_found(request: Request) -> Response:
         return _error("NOT_FOUND", "Unknown API endpoint.", 404)
 
@@ -532,6 +637,7 @@ def create_app(
             Route("/api/dashboard", dashboard),
             Route("/api/activity", activity),
             Route("/api/next-work", next_work),
+            Route("/api/attachments/{attachment_id}", attachment),
             Route("/api/items", create_item, methods=["POST"]),
             Route("/api/items/{item_id}", item_detail),
             Route("/api/items/{item_id}", update_item, methods=["PATCH"]),
@@ -549,9 +655,7 @@ def create_app(
             Route("/api/items/{item_id}/move-targets", move_targets),
             Route("/api/items/{item_id}/move-impact", move_impact),
             Route("/api/items/{item_id}/move", move_item, methods=["POST"]),
-            Route(
-                "/api/{rest:path}", api_not_found, methods=["GET", "POST", "PATCH", "DELETE"]
-            ),
+            Route("/api/{rest:path}", api_not_found, methods=["GET", "POST", "PATCH", "DELETE"]),
             Route("/{path:path}", frontend),
         ],
         middleware=[

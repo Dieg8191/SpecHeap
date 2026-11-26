@@ -11,9 +11,20 @@ from pathlib import Path
 import pytest
 
 from specheap.core.errors import RevisionConflictError, StorageError
-from specheap.core.models import Actor, Item, ItemType
+from specheap.core.models import (
+    Actor,
+    Item,
+    ItemType,
+    VerificationMethod,
+    VerificationResult,
+)
 from specheap.core.service import Service
-from specheap.storage.sqlite import SCHEMA_VERSION, SQLiteStorage, project_database_path
+from specheap.storage.sqlite import (
+    _MIGRATIONS,
+    SCHEMA_VERSION,
+    SQLiteStorage,
+    project_database_path,
+)
 
 
 @pytest.fixture
@@ -177,3 +188,111 @@ def test_concurrent_edits_with_the_same_revision_have_exactly_one_winner(
     assert final is not None and final.title.startswith("Edit ")
     updates = [e for e in sqlite_storage.log_entries() if e["action"] == "update_item"]
     assert len(updates) == 1
+
+
+# --------------------------------------------------- upgrading from version 1
+
+
+def version_one(path: Path) -> None:
+    """A database as version 1 left it, with every item type, links, a result and history."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, isolation_level=None)
+    conn.execute("PRAGMA journal_mode = WAL")  # As every existing workspace is.
+    for statement in _MIGRATIONS[1]:
+        conn.execute(statement)
+    rows = [
+        ("EPIC-001", "epic", 1, "E", "approved", None, None, "", None),
+        ("FEAT-001", "feature", 1, "F", "approved", "EPIC-001", None, "", None),
+        ("REQ-001", "req", 1, "R", "verified", "FEAT-001", None, "", None),
+        ("REQ-002", "req", 2, "R2", "draft", "FEAT-001", None, "", None),
+        ("SPEC-001", "spec", 1, "S", "approved", "REQ-001", None, "", None),
+        ("VER-001", "verification", 1, "V", "approved", "REQ-001", "pass", "seen", "run-1"),
+    ]
+    conn.executemany(
+        "INSERT INTO items (id, type, number, title, status, parent, result, evidence, run_ref) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    conn.execute("INSERT INTO links VALUES ('VER-001', 'verifies', 'REQ-002', 0)")
+    conn.execute(
+        "INSERT INTO audit_log (ts, actor, action, item_id, data) VALUES (?, ?, ?, ?, ?)",
+        ("t", "human", "create_item", "REQ-001", '{"action": "create_item"}'),
+    )
+    conn.execute("PRAGMA user_version = 1")
+    conn.close()
+
+
+def dump(path: Path) -> tuple:
+    conn = sqlite3.connect(path)
+    try:
+        columns = "id, type, number, title, status, parent, body, result, evidence, run_ref"
+        return (
+            conn.execute(f"SELECT {columns} FROM items ORDER BY id").fetchall(),
+            conn.execute("SELECT * FROM links ORDER BY source").fetchall(),
+            conn.execute("SELECT * FROM audit_log ORDER BY seq").fetchall(),
+        )
+    finally:
+        conn.close()
+
+
+def user_version(path: Path) -> int:
+    conn = sqlite3.connect(path)
+    try:
+        return int(conn.execute("PRAGMA user_version").fetchone()[0])
+    finally:
+        conn.close()
+
+
+def test_upgrading_keeps_everything_and_marks_verifications_automated(db_path: Path) -> None:
+    version_one(db_path)
+    before = dump(db_path)
+    storage = SQLiteStorage(db_path)
+    items = {item.id: item for item in storage.all()}
+    storage.close()
+    assert user_version(db_path) == 2 and dump(db_path) == before
+    assert items["VER-001"].method is VerificationMethod.AUTOMATED
+    assert items["VER-001"].result is VerificationResult.PASS
+    assert [i for i in items.values() if i.method] == [items["VER-001"]]
+
+    SQLiteStorage(db_path).close()  # Opening again changes nothing.
+    assert dump(db_path) == before
+
+
+def test_a_failed_upgrade_leaves_the_database_as_it_was(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    version_one(db_path)
+    before = dump(db_path)
+    broken = (*_MIGRATIONS[2], "THIS IS NOT SQL")
+    monkeypatch.setitem(_MIGRATIONS, 2, broken)
+    with pytest.raises(StorageError):
+        SQLiteStorage(db_path)
+    assert user_version(db_path) == 1 and dump(db_path) == before
+    conn = sqlite3.connect(db_path)
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(items)")]
+    conn.close()
+    assert "method" not in columns
+
+
+def test_two_openers_upgrade_once(db_path: Path) -> None:
+    version_one(db_path)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        storages = list(pool.map(lambda _: SQLiteStorage(db_path), range(4)))
+    for storage in storages:
+        storage.close()
+    assert user_version(db_path) == 2
+
+
+def test_a_verification_written_by_an_old_process_still_loads(db_path: Path) -> None:
+    version_one(db_path)
+    SQLiteStorage(db_path).close()
+    old = sqlite3.connect(db_path, isolation_level=None)
+    old.execute(
+        "INSERT INTO items (id, type, number, title, status, parent) "
+        "VALUES ('VER-002', 'verification', 2, 'Late', 'draft', 'REQ-001')"
+    )
+    old.close()
+    storage = SQLiteStorage(db_path)
+    late = storage.get("VER-002")
+    storage.close()
+    assert late is not None and late.method is VerificationMethod.AUTOMATED

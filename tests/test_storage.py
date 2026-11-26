@@ -1,4 +1,4 @@
-﻿"""Contract tests run against every storage adapter (memory and SQLite)."""
+"""Contract tests run against every storage adapter (memory and SQLite)."""
 
 from __future__ import annotations
 
@@ -94,6 +94,7 @@ def test_links_and_verification_fields_roundtrip(storage: Storage) -> None:
             "title": "Lock test",
             "parent": "REQ-001",
             "verifies": ["SPEC-001", "REQ-002"],
+            "method": "automated",
             "result": "fail",
             "evidence": "expected 3, got 2",
             "run_ref": "run-7",
@@ -108,8 +109,13 @@ def test_links_and_verification_fields_roundtrip(storage: Storage) -> None:
 
 def test_removing_links_persists(storage: Storage) -> None:
     spec = Item.model_validate(
-        {"id": "SPEC-001", "type": ItemType.SPEC, "title": "S", "parent": "REQ-001",
-         "satisfies": ["REQ-002"]}
+        {
+            "id": "SPEC-001",
+            "type": ItemType.SPEC,
+            "title": "S",
+            "parent": "REQ-001",
+            "satisfies": ["REQ-002"],
+        }
     )
     storage.save(spec)
     spec.satisfies.clear()

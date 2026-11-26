@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import AbstractContextManager
 from typing import Any, Protocol
 
+from specheap.core.attachments import Attachment
 from specheap.core.models import Item, ItemType
 
 
@@ -48,6 +49,18 @@ class Storage(Protocol):
 
     def log_count(self) -> int:
         """A number that grows with every audit entry; clients poll it to detect changes."""
+        ...
+
+    def add_attachment(self, attachment: Attachment, data: bytes) -> None:
+        """Store an evidence file. Attachments are never changed or deleted."""
+        ...
+
+    def get_attachment(self, attachment_id: str) -> tuple[Attachment, bytes] | None:
+        """Return a file and its content, or ``None`` if it does not exist."""
+        ...
+
+    def attachments_for(self, item_id: str) -> list[Attachment]:
+        """The files attached to an item, oldest first, without their content."""
         ...
 
     def transaction(self) -> AbstractContextManager[None]:

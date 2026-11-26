@@ -7,15 +7,26 @@ CLI and web UI are thin layers on top of it.
 
 from __future__ import annotations
 
+import contextlib
 import functools
-from collections.abc import Callable
+import hashlib
+import uuid
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, Concatenate, Literal
 
 from pydantic import BaseModel, ValidationError
 
+from specheap.core.attachments import (
+    Attachment,
+    CheckedAttachment,
+    NewAttachment,
+    check_attachments,
+)
 from specheap.core.errors import (
+    ForbiddenForAgentError,
     InvalidParentError,
+    InvalidTransitionError,
     NotFoundError,
     ReadonlyModeError,
     RevisionConflictError,
@@ -31,6 +42,7 @@ from specheap.core.models import (
     Item,
     ItemType,
     Status,
+    VerificationMethod,
     VerificationResult,
     validate_parent,
 )
@@ -47,6 +59,53 @@ _REVIEWED = frozenset({Status.APPROVED, Status.IMPLEMENTED, Status.VERIFIED})
 _STALEABLE = frozenset({Status.PROPOSED, Status.APPROVED, Status.IMPLEMENTED, Status.VERIFIED})
 
 _TYPE_ORDER = list(ItemType)
+# Results that reject what was checked, and so must say why.
+_NEEDS_EXPLANATION = frozenset({VerificationResult.FAIL, VerificationResult.BLOCKED})
+MAX_EVIDENCE_CHARS = 20_000
+
+
+class _Scratch:
+    """A throwaway, in-memory copy of the items, used to preview operations."""
+
+    def __init__(self, items: list[Item]) -> None:
+        self._items = {item.id: item.model_copy(deep=True) for item in items}
+        self._log: list[dict[str, Any]] = []
+
+    def get(self, item_id: str) -> Item | None:
+        item = self._items.get(item_id)
+        return item.model_copy(deep=True) if item is not None else None
+
+    def save(self, item: Item) -> None:
+        self._items[item.id] = item.model_copy(deep=True)
+
+    def all(self) -> list[Item]:
+        return [item.model_copy(deep=True) for item in self._items.values()]
+
+    def next_number(self, item_type: ItemType) -> int:
+        raise NotImplementedError("Previews never create items.")
+
+    def append_log(self, entry: dict[str, Any]) -> None:
+        self._log.append(entry)
+
+    def log_entries(self, *, involving: str | None = None) -> list[dict[str, Any]]:
+        return []
+
+    def log_count(self) -> int:
+        return len(self._log)
+
+    def add_attachment(self, attachment: Attachment, data: bytes) -> None:
+        raise NotImplementedError("Previews never attach files.")
+
+    def get_attachment(self, attachment_id: str) -> tuple[Attachment, bytes] | None:
+        return None
+
+    def attachments_for(self, item_id: str) -> list[Attachment]:
+        return []
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[None]:
+        yield
+
 
 def _atomic[**P, R](
     method: Callable[Concatenate[Service, P], R],
@@ -119,6 +178,8 @@ class ActivityEntry(BaseModel):
     item_id: str | None = None
     details: dict[str, Any] = {}
     """Everything else the entry recorded (statuses, causes, results...)."""
+    attachments: list[Attachment] = []
+    """Evidence files submitted with (or cleared by) this entry."""
 
 
 class ActivityPage(BaseModel):
@@ -150,6 +211,8 @@ class EditImpact(BaseModel):
     """True when the edit sends the item itself back to ``proposed``."""
     would_become_stale: list[str]
     """Dependents (specs, verifications...) that would be marked ``stale``."""
+    clears_results: list[str] = []
+    """Verifications whose result would stop counting and need a new run."""
 
 
 class RemovedLink(BaseModel):
@@ -178,11 +241,10 @@ class MoveImpact(BaseModel):
     would_become_stale: list[str]
     removed_links: list[RemovedLink]
     parent_changes: list[StatusChange]
-    """Old and new parent whose derived status would change."""
+    """Old and new parent, and anything else, whose derived status would change."""
+    clears_results: list[str] = []
 
 
-# Moving one of these changes which items count for a derived status.
-_AFFECTS_PARENTS = frozenset({ItemType.SPEC, ItemType.VERIFICATION})
 _CHANGE_ACTIONS: dict[str, Literal["edit", "move"]] = {"update_item": "edit", "move_item": "move"}
 
 MAX_COMMENT_LENGTH = 2000
@@ -323,28 +385,45 @@ class Service:
             entries = [e for e in entries if e.get("actor") == actor]
         entries.reverse()
         page = entries[max(offset, 0) : max(offset, 0) + max(limit, 0)]
-        return ActivityPage(entries=[_to_activity(e) for e in page], total=len(entries))
+        return ActivityPage(
+            entries=[self._with_attachments(_to_activity(e)) for e in page], total=len(entries)
+        )
+
+    def attachments_for(self, item_id: str) -> list[Attachment]:
+        """The evidence files of an item, oldest first, without their content."""
+        self._require(item_id)
+        return self._storage.attachments_for(item_id)
+
+    def get_attachment(self, attachment_id: str) -> tuple[Attachment, bytes]:
+        """An evidence file and its content, or ``NotFoundError``."""
+        found = self._storage.get_attachment(attachment_id)
+        if found is None:
+            raise NotFoundError(
+                f"Attachment {attachment_id!r} does not exist.",
+                hint="Attachment ids are listed in the item's history.",
+                id=attachment_id,
+            )
+        return found
 
     def stale_reasons(self) -> dict[str, StaleReason]:
         """Why each currently stale item is stale."""
         return {
-            item.id: self._stale_reason(item.id)
-            for item in self.list_items(status=Status.STALE)
+            item.id: self._stale_reason(item.id) for item in self.list_items(status=Status.STALE)
         }
 
     def edit_impact(self, item_id: str) -> EditImpact:
         """Preview the consequences of editing an item without changing anything."""
         item = self._require(item_id)
-        after = status_after_edit(item.status)
-        stale: list[str] = []
-        if item.status in _REVIEWED:
-            graph = Graph(self._storage.all())
-            stale = [d.id for d in _staleable_dependents(graph, item_id)]
+        before, after = self._simulate(
+            lambda s: s.update_item(item_id, {"body": f"{item.body}."}, item.revision)
+        )
+        status = after[item_id].status
         return EditImpact(
             item_id=item_id,
-            status_after_edit=after,
-            returns_to_review=after is not item.status,
-            would_become_stale=stale,
+            status_after_edit=status,
+            returns_to_review=status is not item.status,
+            would_become_stale=_newly_stale(before, after, item_id),
+            clears_results=_cleared(before, after),
         )
 
     def link_targets(self, item_id: str, relation: Relation) -> list[Item]:
@@ -375,35 +454,24 @@ class Service:
     def move_impact(self, item_id: str, new_parent_id: str) -> MoveImpact:
         """Preview the consequences of moving an item without changing anything."""
         item = self._require(item_id)
-        self._check_new_parent(item, new_parent_id)
-        impact = MoveImpact(
+        before, after = self._simulate(lambda s: s.move_item(item_id, new_parent_id, item.revision))
+        moved = after[item_id]
+        stale = _newly_stale(before, after, item_id)
+        return MoveImpact(
             item_id=item_id,
             from_parent=item.parent,
             to_parent=new_parent_id,
-            status_after_move=item.status,
-            returns_to_review=False,
-            would_become_stale=[],
-            removed_links=[],
-            parent_changes=[],
+            status_after_move=moved.status,
+            returns_to_review=moved.status is not item.status,
+            would_become_stale=stale,
+            removed_links=_removed_links(item, moved),
+            parent_changes=[
+                StatusChange(id=i.id, from_status=before[i.id].status, to_status=i.status)
+                for i in sorted(after.values(), key=_sort_key)
+                if i.id != item_id and i.id not in stale and i.status is not before[i.id].status
+            ],
+            clears_results=_cleared(before, after),
         )
-        if new_parent_id == item.parent:
-            return impact
-        moved, impact.removed_links = _moved(item, new_parent_id)
-        graph = Graph([moved if i.id == item_id else i for i in self._storage.all()])
-        impact.status_after_move = moved.status
-        impact.returns_to_review = moved.status is not item.status
-        if item.status in _REVIEWED:
-            impact.would_become_stale = [d.id for d in _staleable_dependents(graph, item_id)]
-        for parent_id in _affected_parents(item, new_parent_id):
-            parent = graph.get(parent_id)
-            if parent is None:
-                continue
-            after = _derived(graph, parent)
-            if after is not parent.status:
-                impact.parent_changes.append(
-                    StatusChange(id=parent_id, from_status=parent.status, to_status=after)
-                )
-        return impact
 
     def change_version(self) -> int:
         """Grows with every change to the workspace; cheap to poll."""
@@ -419,40 +487,56 @@ class Service:
         *,
         parent_id: str | None = None,
         body: str = "",
+        method: VerificationMethod | None = None,
     ) -> Item:
-        """Create an item in ``draft`` status under a valid parent."""
+        """Create an item in ``draft`` status under a valid parent.
+
+        A verification must say whether it is performed manually or by automation.
+        """
         self._require_writable()
         validate_parent(item_type, parent_id)
         if parent_id is not None:
             self._require(parent_id)
+        if (item_type is ItemType.VERIFICATION) != (method is not None):
+            raise ValidationFailedError(
+                "A verification needs a method."
+                if method is None
+                else f"A {item_type.value} has no method.",
+                hint="Use method 'manual' or 'automated', for verifications only.",
+                field="method",
+            )
         item = self._build(
             id=format_id(item_type, self._storage.next_number(item_type)),
             type=item_type,
             title=title,
             parent=parent_id,
             body=body,
+            method=method,
         )
         self._storage.save(item)
         self._audit("create_item", item.id, parent=parent_id)
-        if item_type is ItemType.VERIFICATION and parent_id is not None:
-            self._refresh_verified(parent_id)  # A new verification has not passed yet.
+        if item_type is ItemType.VERIFICATION:
+            self._refresh_targets(item)  # A new verification has not passed yet.
         return item
 
     @_atomic
     def update_item(self, item_id: str, patch: dict[str, Any], expected_revision: str) -> Item:
-        """Edit title/body using optimistic concurrency.
+        """Edit title, body or (verifications) method using optimistic concurrency.
 
         Editing a reviewed item sends it back to ``proposed`` and marks everything that
-        depends on it as ``stale``.
+        depends on it as ``stale``. The result of an edited verification stops counting.
         """
         self._require_writable()
         item = self._require(item_id)
         self._check_revision(item, expected_revision)
-        unknown = set(patch) - EDITABLE_FIELDS
+        editable = EDITABLE_FIELDS
+        if item.type is ItemType.VERIFICATION:
+            editable = editable | {"method"}
+        unknown = set(patch) - editable
         if unknown:
             raise ValidationFailedError(
                 f"Fields cannot be edited: {', '.join(sorted(unknown))}.",
-                hint=f"Editable fields: {', '.join(sorted(EDITABLE_FIELDS))}.",
+                hint=f"Editable fields: {', '.join(sorted(editable))}.",
                 fields=sorted(unknown),
             )
         updated = self._build(**{**item.model_dump(), **patch})
@@ -460,11 +544,14 @@ class Service:
             return item
         previous = item.status
         updated.status = status_after_edit(previous)
-        self._storage.save(updated)
         self._audit("update_item", item_id, fields=sorted(patch), previous_status=previous.value)
+        self._invalidate_result(updated, "edit")
+        self._storage.save(updated)
         if previous in _REVIEWED:
             self._mark_dependents_stale(item_id)
-        return updated
+        if updated.type is ItemType.VERIFICATION:
+            self._refresh_targets(updated)
+        return self._require(item_id)
 
     @_atomic
     def move_item(self, item_id: str, new_parent_id: str, expected_revision: str) -> Item:
@@ -472,15 +559,14 @@ class Service:
 
         Like an edit, moving a reviewed item sends it back to ``proposed`` and marks its
         dependents ``stale``. A link to the new parent is dropped (the parent relationship is
-        implicit), and the derived status of both parents is recalculated.
+        implicit), a moved verification loses its result, and derived statuses are updated.
         """
         item = self._require(item_id)
         self._check_revision(item, expected_revision)
         self._check_new_parent(item, new_parent_id)
         if new_parent_id == item.parent:
             return item
-        moved, removed = _moved(item, new_parent_id)
-        self._storage.save(moved)
+        moved = _moved(item, new_parent_id)
         self._audit(
             "move_item",
             item_id,
@@ -488,12 +574,18 @@ class Service:
             to_parent=new_parent_id,
             from_status=item.status.value,
             to_status=moved.status.value,
-            removed_links=[link.model_dump() for link in removed],
+            removed_links=[link.model_dump() for link in _removed_links(item, moved)],
         )
+        self._invalidate_result(moved, "move")
+        self._storage.save(moved)
         if item.status in _REVIEWED:
             self._mark_dependents_stale(item_id)
-        for parent_id in _affected_parents(item, new_parent_id):
-            self._refresh_verified(parent_id)
+        if item.type is ItemType.VERIFICATION:
+            self._refresh_targets(item, moved)
+        elif item.type is ItemType.SPEC:
+            for parent_id in (item.parent, new_parent_id):
+                if parent_id is not None:
+                    self._refresh_verified(parent_id)
         return self._require(item_id)
 
     def propose_item(self, item_id: str) -> Item:
@@ -505,11 +597,13 @@ class Service:
         return self._transition(item_id, Status.APPROVED, "approve_item")
 
     @_atomic
-    def request_changes(self, item_id: str, comment: str) -> Item:
+    def request_changes(
+        self, item_id: str, comment: str, attachments: Sequence[NewAttachment] = ()
+    ) -> Item:
         """Send a proposed item back to ``draft`` with a reviewer's comment (humans only).
 
         The comment is stored in the audit log, where the author reads it through the item's
-        history.
+        history. Evidence files can be attached when the item is a verification.
         """
         text = comment.strip()
         if not text:
@@ -523,7 +617,13 @@ class Service:
                 f"The comment is too long (maximum {MAX_COMMENT_LENGTH} characters).",
                 field="comment",
             )
-        return self._transition(item_id, Status.DRAFT, "request_changes", comment=text)
+        item = self._require(item_id)
+        check_transition(item.status, Status.DRAFT, self.actor)
+        files = self._check_evidence(item, attachments)
+        extra: dict[str, Any] = {"comment": text}
+        if files:
+            extra["attachments"] = self._store(item_id, files)
+        return self._transition(item_id, Status.DRAFT, "request_changes", **extra)
 
     @_atomic
     def mark_implemented(self, item_id: str, evidence: str = "") -> Item:
@@ -554,11 +654,14 @@ class Service:
         *,
         evidence: str = "",
         run_ref: str | None = None,
+        attachments: Sequence[NewAttachment] = (),
     ) -> Item:
-        """Record the outcome of a verification and re-derive the status of its targets.
+        """Record the outcome of an approved verification and re-derive its targets.
 
+        Only people report manual verifications. ``fail`` and ``blocked`` need an explanation.
         A requirement or spec becomes ``verified`` once it is ``implemented`` and all its
-        verifications passed; a failure on a ``verified`` item sends it to ``stale``.
+        verifications are approved and passed; a failure on a ``verified`` item sends it to
+        ``stale``.
         """
         self._require_writable()
         item = self._require(item_id)
@@ -567,12 +670,40 @@ class Service:
                 f"Results can only be reported on verifications, not a {item.type.value}.",
                 field="id",
             )
-        item.result, item.evidence, item.run_ref = result, evidence, run_ref
+        if item.method is VerificationMethod.MANUAL and self.actor is not Actor.HUMAN:
+            raise ForbiddenForAgentError(
+                f"{item_id} is a manual verification: its result is reserved for humans.",
+                hint="A person must run manual verifications; ask them to run it in the "
+                "Test cases tab.",
+            )
+        if item.status is not Status.APPROVED:
+            raise InvalidTransitionError(
+                f"A result cannot be reported on a {item.status.value} verification.",
+                hint="It must be proposed and approved by a person first.",
+                current=item.status.value,
+            )
+        text = evidence.strip()
+        if result in _NEEDS_EXPLANATION and not text:
+            raise ValidationFailedError(
+                f"Explain why the result is '{result.value}'.",
+                hint="Say what happened so that it can be acted on.",
+                field="evidence",
+            )
+        if len(text) > MAX_EVIDENCE_CHARS:
+            raise ValidationFailedError(
+                f"The evidence is too long (maximum {MAX_EVIDENCE_CHARS} characters).",
+                field="evidence",
+            )
+        files = self._check_evidence(item, attachments)
+        extra: dict[str, Any] = {"result": result.value, "run_ref": run_ref}
+        if text:
+            extra["evidence"] = text
+        if files:
+            extra["attachments"] = self._store(item_id, files)
+        item.result, item.evidence, item.run_ref = result, text, run_ref
         self._storage.save(item)
-        self._audit("report_verification", item_id, result=result.value, run_ref=run_ref)
-        for target in dict.fromkeys([item.parent, *item.verifies]):
-            if target is not None:
-                self._refresh_verified(target)
+        self._audit("report_verification", item_id, **extra)
+        self._refresh_targets(item)
         return item
 
     # -------------------------------------------------------------- internals
@@ -673,6 +804,8 @@ class Service:
         item.status = target
         self._storage.save(item)
         self._audit(action, item_id, from_status=previous.value, to_status=target.value, **extra)
+        if item.type is ItemType.VERIFICATION:
+            self._refresh_targets(item)  # Only approved verifications count.
         return item
 
     @_atomic
@@ -688,6 +821,7 @@ class Service:
                 hint="satisfies: spec -> req; verifies: verification -> req or spec.",
                 relation=relation,
             )
+        original = source.model_copy(deep=True)
         links: list[str] = getattr(source, relation)
         if add:
             if to_id == source.parent:
@@ -705,18 +839,69 @@ class Service:
                     hint="Check the item's current links with get_item.",
                 )
             links.remove(to_id)
+
+        extra: dict[str, Any] = {"to": to_id, "relation": relation}
+        # An agent changing what a reviewed test case proves sends it back to review.
+        resets = (
+            relation == "verifies"
+            and self.actor is Actor.AGENT
+            and source.status in (Status.APPROVED, Status.STALE)
+        )
+        if resets:
+            source.status = status_after_edit(original.status)
+            extra |= {"from_status": original.status.value, "to_status": source.status.value}
+        self._audit("link_items" if add else "unlink_items", from_id, **extra)
+        if resets:
+            self._invalidate_result(source, "relink")
         self._storage.save(source)
-        self._audit("link_items" if add else "unlink_items", from_id, to=to_id, relation=relation)
         if relation == "verifies":
-            self._refresh_verified(to_id)  # It changes which verifications count for the target.
+            self._refresh_targets(original, source)
         return source
 
     def _mark_dependents_stale(self, root_id: str) -> None:
+        verifications: list[Item] = []
         for dependent in _staleable_dependents(Graph(self._storage.all()), root_id):
             check_transition(dependent.status, Status.STALE, Actor.SYSTEM)
             dependent.status = Status.STALE
-            self._storage.save(dependent)
             self._audit("mark_stale", dependent.id, actor=Actor.SYSTEM, caused_by=root_id)
+            self._invalidate_result(dependent, "stale")
+            self._storage.save(dependent)
+            if dependent.type is ItemType.VERIFICATION:
+                verifications.append(dependent)
+        # Once everything is stale, so that no item is derived from a half-applied change.
+        for verification in verifications:
+            self._refresh_targets(verification)
+
+    def _invalidate_result(self, item: Item, cause: str) -> None:
+        """Make a verification's result stop counting, keeping it in the history.
+
+        The caller saves the item.
+        """
+        if item.result is None:
+            return
+        reports = [
+            e
+            for e in self._storage.log_entries(involving=item.id)
+            if e.get("id") == item.id and e.get("action") == "report_verification"
+        ]
+        self._audit(
+            "clear_result",
+            item.id,
+            actor=Actor.SYSTEM,
+            cause=cause,
+            previous_result=item.result.value,
+            previous_evidence=item.evidence,
+            previous_run_ref=item.run_ref,
+            attachments=reports[-1].get("attachments", []) if reports else [],
+        )
+        item.result, item.evidence, item.run_ref = None, "", None
+
+    def _refresh_targets(self, *versions: Item) -> None:
+        """Re-derive everything a verification verifies (before and after a change)."""
+        targets = [t for v in versions for t in (v.parent, *v.verifies)]
+        for target in dict.fromkeys(targets):
+            if target is not None:
+                self._refresh_verified(target)
 
     def _refresh_verified(self, item_id: str) -> None:
         """Re-derive a requirement's or spec's status from its verification results."""
@@ -727,6 +912,59 @@ class Service:
         target = _derived(graph, item)
         if target is not item.status:
             self._system_transition(item, target)
+
+    def _check_evidence(
+        self, item: Item, attachments: Sequence[NewAttachment]
+    ) -> list[CheckedAttachment]:
+        if not attachments:
+            return []
+        if self.actor is not Actor.HUMAN:
+            raise ForbiddenForAgentError(
+                "Attaching evidence files is reserved for humans.",
+                hint="Describe what happened in the evidence text instead.",
+            )
+        if item.type is not ItemType.VERIFICATION:
+            raise ValidationFailedError(
+                f"Files can only be attached to verifications, not a {item.type.value}.",
+                field="attachments",
+            )
+        return check_attachments(attachments)
+
+    def _store(self, item_id: str, files: list[CheckedAttachment]) -> list[str]:
+        ids: list[str] = []
+        for file in files:
+            attachment = Attachment(
+                id=uuid.uuid4().hex,
+                item_id=item_id,
+                name=file.name,
+                media_type=file.media_type,
+                size=len(file.data),
+                sha256=hashlib.sha256(file.data).hexdigest(),
+                actor=self.actor.value,
+                created_at=datetime.now(UTC).isoformat(timespec="seconds"),
+            )
+            self._storage.add_attachment(attachment, file.data)
+            ids.append(attachment.id)
+        return ids
+
+    def _with_attachments(self, entry: ActivityEntry) -> ActivityEntry:
+        for attachment_id in entry.details.get("attachments", []):
+            found = self._storage.get_attachment(attachment_id)
+            if found is not None:
+                entry.attachments.append(found[0])
+        return entry
+
+    def _simulate(
+        self, operation: Callable[[Service], object]
+    ) -> tuple[dict[str, Item], dict[str, Item]]:
+        """Run an operation on a throwaway copy of the items: the exact preview of it.
+
+        Returns the items before and after. Nothing in the workspace changes.
+        """
+        scratch = _Scratch(self._storage.all())
+        before = {item.id: item for item in scratch.all()}
+        operation(Service(scratch, self.actor))
+        return before, {item.id: item for item in scratch.all()}
 
     def _system_transition(self, item: Item, target: Status) -> None:
         check_transition(item.status, target, Actor.SYSTEM)
@@ -784,29 +1022,50 @@ def _staleable_dependents(graph: Graph, root_id: str) -> list[Item]:
 
 
 def _derived(graph: Graph, item: Item) -> Status:
-    return derived_status(item.status, [v.result for v in graph.verifications_for(item.id)])
+    # An unapproved verification proves nothing: it counts as not passed.
+    results = [
+        v.result if v.status is Status.APPROVED else None for v in graph.verifications_for(item.id)
+    ]
+    return derived_status(item.status, results)
 
 
-def _moved(item: Item, new_parent_id: str) -> tuple[Item, list[RemovedLink]]:
-    """The item as it will be after moving, and the links that become redundant."""
+def _moved(item: Item, new_parent_id: str) -> Item:
+    """The item as it is right after moving: new parent and status, no redundant link."""
     moved = item.model_copy(deep=True)
     moved.parent = new_parent_id
     moved.status = status_after_edit(item.status)
-    removed: list[RemovedLink] = []
-    relations: tuple[Relation, ...] = ("satisfies", "verifies")
-    for relation in relations:
-        links: list[str] = getattr(moved, relation)
+    for links in (moved.satisfies, moved.verifies):
         if new_parent_id in links:
             links.remove(new_parent_id)
-            removed.append(RemovedLink(relation=relation, to=new_parent_id))
-    return moved, removed
+    return moved
 
 
-def _affected_parents(item: Item, new_parent_id: str) -> list[str]:
-    """Old and new parent, when moving ``item`` can change their derived status."""
-    if item.type not in _AFFECTS_PARENTS:
-        return []
-    return list(dict.fromkeys(p for p in (item.parent, new_parent_id) if p is not None))
+def _removed_links(before: Item, after: Item) -> list[RemovedLink]:
+    relations: tuple[Relation, ...] = ("satisfies", "verifies")
+    return [
+        RemovedLink(relation=relation, to=target)
+        for relation in relations
+        for target in getattr(before, relation)
+        if target not in getattr(after, relation)
+    ]
+
+
+def _newly_stale(before: dict[str, Item], after: dict[str, Item], root_id: str) -> list[str]:
+    """Dependents of ``root_id`` that turned ``stale`` between two snapshots."""
+    dependents = Graph(after.values()).dependents(root_id)
+    found = [
+        item
+        for item in after.values()
+        if item.id in dependents
+        and item.status is Status.STALE
+        and before[item.id].status is not Status.STALE
+    ]
+    return [item.id for item in sorted(found, key=_sort_key)]
+
+
+def _cleared(before: dict[str, Item], after: dict[str, Item]) -> list[str]:
+    found = [i for i in after.values() if i.result is None and before[i.id].result is not None]
+    return [item.id for item in sorted(found, key=_sort_key)]
 
 
 def _sort_key(item: Item) -> tuple[int, int]:

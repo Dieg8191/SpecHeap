@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from specheap.core.attachments import Attachment
 from specheap.core.ids import parse_id
 from specheap.core.models import Item, ItemType
 
@@ -16,6 +17,7 @@ class MemoryStorage:
     def __init__(self) -> None:
         self._items: dict[str, Item] = {}
         self.log: list[dict[str, Any]] = []
+        self._attachments: dict[str, tuple[Attachment, bytes]] = {}
         self._depth = 0
 
     def get(self, item_id: str) -> Item | None:
@@ -38,12 +40,20 @@ class MemoryStorage:
         return [
             dict(entry)
             for entry in self.log
-            if involving is None
-            or involving in (entry.get("id"), entry.get("caused_by"))
+            if involving is None or involving in (entry.get("id"), entry.get("caused_by"))
         ]
 
     def log_count(self) -> int:
         return len(self.log)
+
+    def add_attachment(self, attachment: Attachment, data: bytes) -> None:
+        self._attachments[attachment.id] = (attachment.model_copy(), data)
+
+    def get_attachment(self, attachment_id: str) -> tuple[Attachment, bytes] | None:
+        return self._attachments.get(attachment_id)
+
+    def attachments_for(self, item_id: str) -> list[Attachment]:
+        return [a.model_copy() for a, _ in self._attachments.values() if a.item_id == item_id]
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -57,12 +67,14 @@ class MemoryStorage:
             return
         items = {key: value.model_copy(deep=True) for key, value in self._items.items()}
         log = [dict(entry) for entry in self.log]
+        attachments = dict(self._attachments)
         self._depth = 1
         try:
             yield
         except BaseException:
             self._items = items
             self.log[:] = log
+            self._attachments = attachments
             raise
         finally:
             self._depth = 0

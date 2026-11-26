@@ -27,13 +27,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from specheap.core.attachments import Attachment
 from specheap.core.errors import StorageError
 from specheap.core.ids import parse_id
-from specheap.core.models import Item, ItemType
+from specheap.core.models import Item, ItemType, VerificationMethod
 
 DATABASE_NAME = "specheap.db"
 DATA_DIR_NAME = ".specheap"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 BUSY_TIMEOUT_SECONDS = 15.0
 
 # Statements that upgrade a database to each version. Executed one by one (not with
@@ -77,15 +78,37 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         """,
         "CREATE INDEX audit_log_item ON audit_log (item_id)",
     ),
+    2: (
+        "ALTER TABLE items ADD COLUMN method TEXT",
+        # Verifications that already exist keep behaving as they did until someone decides.
+        "UPDATE items SET method = 'automated' WHERE type = 'verification'",
+        """
+        CREATE TABLE attachments (
+            id         TEXT PRIMARY KEY,
+            item_id    TEXT NOT NULL REFERENCES items (id),
+            name       TEXT NOT NULL,
+            media_type TEXT NOT NULL,
+            size       INTEGER NOT NULL,
+            sha256     TEXT NOT NULL,
+            actor      TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            data       BLOB NOT NULL
+        )
+        """,
+        "CREATE INDEX attachments_item ON attachments (item_id)",
+    ),
 }
 
+_ATTACHMENT_COLUMNS = "id, item_id, name, media_type, size, sha256, actor, created_at"
+
 _UPSERT_ITEM = """
-INSERT INTO items (id, type, number, title, status, parent, body, result, evidence, run_ref)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO items
+    (id, type, number, title, status, parent, body, result, evidence, run_ref, method)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET
     title = excluded.title, status = excluded.status, parent = excluded.parent,
     body = excluded.body, result = excluded.result, evidence = excluded.evidence,
-    run_ref = excluded.run_ref
+    run_ref = excluded.run_ref, method = excluded.method
 """
 
 
@@ -239,6 +262,7 @@ class SQLiteStorage:
                     item.result.value if item.result else None,
                     item.evidence,
                     item.run_ref,
+                    item.method.value if item.method else None,
                 ),
             )
             conn.execute("DELETE FROM links WHERE source = ?", (item.id,))
@@ -260,6 +284,35 @@ class SQLiteStorage:
                 "SELECT COALESCE(MAX(number), 0) + 1 FROM items WHERE type = ?", (item_type.value,)
             ).fetchone()
         return int(row[0])
+
+    # ------------------------------------------------------------ attachments
+
+    def add_attachment(self, attachment: Attachment, data: bytes) -> None:
+        with self.transaction():
+            self._conn().execute(
+                f"INSERT INTO attachments ({_ATTACHMENT_COLUMNS}, data) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (*attachment.model_dump().values(), data),
+            )
+
+    def get_attachment(self, attachment_id: str) -> tuple[Attachment, bytes] | None:
+        with self._read() as conn:
+            row = conn.execute(
+                f"SELECT {_ATTACHMENT_COLUMNS}, data FROM attachments WHERE id = ?",
+                (attachment_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        fields = {key: row[key] for key in Attachment.model_fields}
+        return Attachment(**fields), bytes(row["data"])
+
+    def attachments_for(self, item_id: str) -> list[Attachment]:
+        with self._read() as conn:
+            rows = conn.execute(
+                f"SELECT {_ATTACHMENT_COLUMNS} FROM attachments WHERE item_id = ? ORDER BY rowid",
+                (item_id,),
+            ).fetchall()
+        return [Attachment(**dict(row)) for row in rows]
 
     # -------------------------------------------------------------- audit log
 
@@ -326,6 +379,10 @@ def _group_links(rows: list[sqlite3.Row]) -> dict[str, list[str]]:
 
 
 def _to_item(row: sqlite3.Row, links: dict[str, list[str]]) -> Item:
+    method = row["method"]
+    if method is None and row["type"] == ItemType.VERIFICATION.value:
+        # Written by a process still running an earlier version after the upgrade.
+        method = VerificationMethod.AUTOMATED.value
     return Item.model_validate(
         {
             "id": row["id"],
@@ -337,6 +394,7 @@ def _to_item(row: sqlite3.Row, links: dict[str, list[str]]) -> Item:
             "result": row["result"],
             "evidence": row["evidence"],
             "run_ref": row["run_ref"],
+            "method": method,
             "satisfies": links.get("satisfies", []),
             "verifies": links.get("verifies", []),
         }

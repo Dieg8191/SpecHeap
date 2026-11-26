@@ -8,7 +8,13 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from specheap.core.models import Item, ItemType, Status, VerificationResult
+from specheap.core.models import (
+    Item,
+    ItemType,
+    Status,
+    VerificationMethod,
+    VerificationResult,
+)
 from specheap.core.service import Context
 
 
@@ -23,6 +29,7 @@ class ItemDTO(BaseModel):
     body: str
     satisfies: list[str]
     verifies: list[str]
+    method: VerificationMethod | None
     result: VerificationResult | None
     evidence: str
     run_ref: str | None

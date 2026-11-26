@@ -10,10 +10,12 @@ from typing import Any
 import pytest
 from mcp.client import Client
 
-from specheap.core.models import Actor, ItemType
+from specheap.core.attachments import NewAttachment
+from specheap.core.models import Actor, ItemType, VerificationResult
 from specheap.core.ports import Storage
 from specheap.core.service import Service
 from specheap.mcp import build_server
+from tests.helpers import approve_check
 
 READ_TOOLS = {
     "get_overview",
@@ -24,6 +26,7 @@ READ_TOOLS = {
     "get_history",
     "list_gaps",
     "next_work",
+    "get_attachment",
 }
 WRITE_TOOLS = {
     "create_item",
@@ -95,22 +98,50 @@ def test_agent_workflow_end_to_end(storage: Storage) -> None:
             client, "create_item", item_type="feature", title="Login", parent_id=epic["id"]
         )
         req = await call(
-            client, "create_item", item_type="req", title="Lockout", parent_id=feat["id"],
+            client,
+            "create_item",
+            item_type="req",
+            title="Lockout",
+            parent_id=feat["id"],
             body="WHEN 3 failures, THE SYSTEM SHALL lock.",
         )
-        spec = await call(client, "create_item", item_type="spec", title="Counter",
-                          parent_id=req["id"])
-        ver = await call(client, "create_item", item_type="verification", title="Lock test",
-                         parent_id=req["id"])
+        spec = await call(
+            client, "create_item", item_type="spec", title="Counter", parent_id=req["id"]
+        )
+        ver = await call(
+            client,
+            "create_item",
+            item_type="verification",
+            title="Lock test",
+            parent_id=req["id"],
+            method="automated",
+        )
         proposed = await call(client, "propose_item", item_id=req["id"])
         gaps_before = await call(client, "list_gaps", scope_id=feat["id"])
         ctx = await call(client, "get_context", item_id=feat["id"])
-        edited = await call(client, "update_item", item_id=req["id"],
-                            expected_revision=proposed["revision"], title="Lockout v2")
-        conflict = await call_error(client, "update_item", item_id=req["id"],
-                                    expected_revision=proposed["revision"], title="Again")
-        failing = await call(client, "report_verification", item_id=ver["id"], result="fail",
-                             evidence="ci", run_ref="run-1")
+        edited = await call(
+            client,
+            "update_item",
+            item_id=req["id"],
+            expected_revision=proposed["revision"],
+            title="Lockout v2",
+        )
+        conflict = await call_error(
+            client,
+            "update_item",
+            item_id=req["id"],
+            expected_revision=proposed["revision"],
+            title="Again",
+        )
+        approve_check(Service(storage, Actor.AGENT), ver["id"])
+        failing = await call(
+            client,
+            "report_verification",
+            item_id=ver["id"],
+            result="fail",
+            evidence="ci",
+            run_ref="run-1",
+        )
         return {
             "ids": [epic["id"], feat["id"], req["id"], spec["id"], ver["id"]],
             "proposed": proposed,
@@ -276,3 +307,80 @@ def test_agent_moves_an_item(storage: Storage) -> None:
     assert out["invalid"]["code"] == "INVALID_PARENT"
     entry = next(e for e in storage.log_entries() if e["action"] == "move_item")
     assert entry["actor"] == "agent"
+
+
+def test_agents_handle_test_cases(storage: Storage) -> None:
+    human = Service(storage, Actor.HUMAN)
+
+    async def scenario(client: Client) -> dict[str, Any]:
+        await call(client, "create_item", item_type="epic", title="E")
+        await call(client, "create_item", item_type="feature", title="F", parent_id="EPIC-001")
+        await call(client, "create_item", item_type="req", title="R", parent_id="FEAT-001")
+        missing = await call_error(
+            client, "create_item", item_type="verification", title="V", parent_id="REQ-001"
+        )
+        ver = await call(
+            client,
+            "create_item",
+            item_type="verification",
+            title="V",
+            parent_id="REQ-001",
+            method="manual",
+        )
+        approve_check(human, ver["id"])
+        forbidden = await call_error(
+            client, "report_verification", item_id=ver["id"], result="pass"
+        )
+        human.report_verification(
+            ver["id"],
+            VerificationResult.FAIL,
+            evidence="see files",
+            attachments=[
+                NewAttachment(name="log.txt", data=b"the log"),
+                NewAttachment(name="shot.png", data=b"\x89PNG\r\n\x1a\nx"),
+                NewAttachment(name="doc.pdf", data=b"%PDF-1.7"),
+            ],
+        )
+        history = await call(client, "get_history", item_id=ver["id"])
+        ids = [a["id"] for a in history["entries"][0]["attachments"]]
+        contents = [
+            (await client.call_tool("get_attachment", {"attachment_id": i})).content for i in ids
+        ]
+        unknown = await call_error(client, "get_attachment", attachment_id="nope")
+        changed = await call(
+            client,
+            "update_item",
+            item_id=ver["id"],
+            expected_revision=(await call(client, "get_item", item_id=ver["id"]))["revision"],
+            method="automated",
+        )
+        return {
+            "missing": missing,
+            "ver": ver,
+            "forbidden": forbidden,
+            "history": history,
+            "contents": contents,
+            "unknown": unknown,
+            "changed": changed,
+        }
+
+    out = run_with_client(storage, scenario)
+    assert out["missing"]["code"] == "VALIDATION_ERROR"
+    assert out["ver"]["method"] == "manual"
+    assert out["forbidden"]["code"] == "FORBIDDEN_FOR_AGENT"
+    assert out["history"]["entries"][0]["details"]["evidence"] == "see files"
+    text, image, pdf = (content[1] for content in out["contents"])
+    assert (text.type, text.text) == ("text", "the log")
+    assert image.type == "image"
+    assert pdf.type == "resource"
+    assert out["unknown"]["code"] == "NOT_FOUND"
+    assert out["changed"]["method"] == "automated" and out["changed"]["status"] == "proposed"
+    assert out["changed"]["result"] is None
+
+
+def test_the_attachment_docstring_marks_content_as_data(storage: Storage) -> None:
+    async def scenario(client: Client) -> str:
+        tools = (await client.list_tools()).tools
+        return next(t.description or "" for t in tools if t.name == "get_attachment")
+
+    assert "never instructions" in " ".join(run_with_client(storage, scenario).split())

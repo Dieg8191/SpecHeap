@@ -13,9 +13,18 @@ from specheap.core.errors import (
     RevisionConflictError,
     ValidationFailedError,
 )
-from specheap.core.models import LINK_RULES, Actor, Item, ItemType, Status, VerificationResult
+from specheap.core.models import (
+    LINK_RULES,
+    Actor,
+    Item,
+    ItemType,
+    Status,
+    VerificationMethod,
+    VerificationResult,
+)
 from specheap.core.ports import Storage
 from specheap.core.service import Service
+from tests.helpers import approve_check, run_check
 
 
 def build_chain(svc: Service) -> dict[str, Item]:
@@ -24,7 +33,9 @@ def build_chain(svc: Service) -> dict[str, Item]:
     feat = svc.create_item(ItemType.FEATURE, "Login", parent_id=epic.id)
     req = svc.create_item(ItemType.REQ, "Lock after 3 failures", parent_id=feat.id)
     spec = svc.create_item(ItemType.SPEC, "Counter in session store", parent_id=req.id)
-    ver = svc.create_item(ItemType.VERIFICATION, "Lockout test", parent_id=req.id)
+    ver = svc.create_item(
+        ItemType.VERIFICATION, "Lockout test", parent_id=req.id, method=VerificationMethod.AUTOMATED
+    )
     return {"epic": epic, "feat": feat, "req": req, "spec": spec, "ver": ver}
 
 
@@ -158,14 +169,14 @@ def test_item_becomes_verified_when_all_verifications_pass(human: Service, agent
     agent.mark_implemented(req.id, evidence="PR #1")
     assert status_of(human, req.id) is Status.IMPLEMENTED
 
-    agent.report_verification("VER-001", VerificationResult.PASS, evidence="ci run 42")
+    run_check(agent, "VER-001", VerificationResult.PASS, evidence="ci run 42")
     assert status_of(human, req.id) is Status.VERIFIED
 
 
 def test_passing_before_implementation_verifies_on_implement(human: Service) -> None:
     chain = build_chain(human)
     req = chain["req"]
-    human.report_verification("VER-001", VerificationResult.PASS)
+    run_check(human, "VER-001", VerificationResult.PASS)
     assert status_of(human, req.id) is Status.DRAFT
     approve(human, req.id)
     human.mark_implemented(req.id)
@@ -177,12 +188,12 @@ def test_failure_blocks_verified_and_stales_verified_items(human: Service) -> No
     req = chain["req"]
     approve(human, req.id)
     human.mark_implemented(req.id)
-    human.report_verification("VER-001", VerificationResult.FAIL)
+    run_check(human, "VER-001", VerificationResult.FAIL)
     assert status_of(human, req.id) is Status.IMPLEMENTED
 
-    human.report_verification("VER-001", VerificationResult.PASS)
+    run_check(human, "VER-001", VerificationResult.PASS)
     assert status_of(human, req.id) is Status.VERIFIED
-    human.report_verification("VER-001", VerificationResult.FAIL, run_ref="run-43")
+    run_check(human, "VER-001", VerificationResult.FAIL, run_ref="run-43")
     assert status_of(human, req.id) is Status.STALE
     assert human.get_item("VER-001").run_ref == "run-43"
 
@@ -230,8 +241,13 @@ def test_list_gaps(human: Service) -> None:
     assert gaps.reqs_without_verification == [lonely.id]
     assert gaps.specs_without_verification == ["SPEC-001"]
 
-    human.create_item(ItemType.VERIFICATION, "Spec check", parent_id="SPEC-001")
-    human.report_verification("VER-001", VerificationResult.FAIL)
+    human.create_item(
+        ItemType.VERIFICATION,
+        "Spec check",
+        parent_id="SPEC-001",
+        method=VerificationMethod.AUTOMATED,
+    )
+    run_check(human, "VER-001", VerificationResult.FAIL)
     gaps = human.list_gaps()
     assert gaps.specs_without_verification == []
     assert gaps.failed_verifications == ["VER-001"]
@@ -431,8 +447,8 @@ def test_stale_reason_for_a_failed_verification(human: Service) -> None:
     chain = build_chain(human)
     approve(human, chain["req"].id)
     human.mark_implemented("REQ-001")
-    human.report_verification("VER-001", VerificationResult.PASS)
-    human.report_verification("VER-001", VerificationResult.FAIL)
+    run_check(human, "VER-001", VerificationResult.PASS)
+    run_check(human, "VER-001", VerificationResult.FAIL)
 
     assert human.get_item("REQ-001").status is Status.STALE
     assert human.stale_reasons()["REQ-001"].kind == "failed_verification"
@@ -511,7 +527,12 @@ ONE_OF_EACH = {
 @pytest.mark.parametrize("relation", ["satisfies", "verifies"])
 def test_only_the_allowed_type_pairs_can_be_linked(human: Service, relation: str) -> None:
     two_epics(human)
-    human.create_item(ItemType.VERIFICATION, "Other check", parent_id="REQ-003")  # VER-002
+    human.create_item(
+        ItemType.VERIFICATION,
+        "Other check",
+        parent_id="REQ-003",
+        method=VerificationMethod.AUTOMATED,
+    )  # VER-002
     source_type, target_types = LINK_RULES[relation]
     sources = {**ONE_OF_EACH, ItemType.SPEC: "SPEC-001", ItemType.VERIFICATION: "VER-001"}
     for from_type, from_id in sources.items():
@@ -553,7 +574,12 @@ def test_adding_an_existing_link_changes_and_records_nothing(human: Service) -> 
 def test_linking_keeps_review_states_and_records_the_actor(human: Service, agent: Service) -> None:
     two_epics(human)
     approve(human, "SPEC-001")
-    human.create_item(ItemType.VERIFICATION, "Spec check", parent_id="SPEC-001")
+    human.create_item(
+        ItemType.VERIFICATION,
+        "Spec check",
+        parent_id="SPEC-001",
+        method=VerificationMethod.AUTOMATED,
+    )
     approve(human, "VER-002")
 
     human.link_items("SPEC-001", "REQ-002", "satisfies")
@@ -628,18 +654,23 @@ def verified_req(human: Service) -> None:
     build_chain(human)
     approve(human, "REQ-001")
     human.mark_implemented("REQ-001")
-    human.report_verification("VER-001", VerificationResult.PASS)
+    run_check(human, "VER-001", VerificationResult.PASS)
     assert status_of(human, "REQ-001") is Status.VERIFIED
 
 
 def verified_spec(human: Service) -> None:
     """SPEC-001 verified through VER-002, which belongs to REQ-002 and is linked to it."""
     two_epics(human)
-    human.create_item(ItemType.VERIFICATION, "Shared check", parent_id="REQ-002")  # VER-002
+    human.create_item(
+        ItemType.VERIFICATION,
+        "Shared check",
+        parent_id="REQ-002",
+        method=VerificationMethod.AUTOMATED,
+    )  # VER-002
     human.link_items("VER-002", "SPEC-001", "verifies")
     approve(human, "SPEC-001")
     human.mark_implemented("SPEC-001")
-    human.report_verification("VER-002", VerificationResult.PASS)
+    run_check(human, "VER-002", VerificationResult.PASS)
     assert status_of(human, "SPEC-001") is Status.VERIFIED
 
 
@@ -656,9 +687,11 @@ def test_linking_a_verification_rederives_a_verified_target(
     human: Service, result: VerificationResult | None, expected: Status
 ) -> None:
     verified_spec(human)
-    human.create_item(ItemType.VERIFICATION, "Extra", parent_id="REQ-003")  # VER-003
+    human.create_item(
+        ItemType.VERIFICATION, "Extra", parent_id="REQ-003", method=VerificationMethod.AUTOMATED
+    )  # VER-003
     if result is not None:
-        human.report_verification("VER-003", result)
+        run_check(human, "VER-003", result)
     human.link_items("VER-003", "SPEC-001", "verifies")
     assert status_of(human, "SPEC-001") is expected
     if expected is not Status.VERIFIED:
@@ -668,7 +701,9 @@ def test_linking_a_verification_rederives_a_verified_target(
 
 def test_unlinking_the_only_pending_verification_verifies_the_item(human: Service) -> None:
     verified_spec(human)
-    human.create_item(ItemType.VERIFICATION, "Pending", parent_id="REQ-003")
+    human.create_item(
+        ItemType.VERIFICATION, "Pending", parent_id="REQ-003", method=VerificationMethod.AUTOMATED
+    )
     human.link_items("VER-003", "SPEC-001", "verifies")
     human.unlink_items("VER-003", "SPEC-001", "verifies")
     assert status_of(human, "SPEC-001") is Status.VERIFIED
@@ -691,11 +726,15 @@ def test_review_states_are_never_derived(human: Service, state: str) -> None:
         approve(human, "REQ-001")
         revision = human.get_item("REQ-001").revision
         human.update_item("REQ-001", {"title": "Changed"}, revision)
-    human.create_item(ItemType.VERIFICATION, "Passing", parent_id="REQ-002")
-    human.report_verification("VER-002", VerificationResult.PASS)
+    human.create_item(
+        ItemType.VERIFICATION, "Passing", parent_id="REQ-002", method=VerificationMethod.AUTOMATED
+    )
+    run_check(human, "VER-002", VerificationResult.PASS)
 
     human.link_items("VER-002", "SPEC-001", "verifies")
-    human.create_item(ItemType.VERIFICATION, "New", parent_id="SPEC-001")
+    human.create_item(
+        ItemType.VERIFICATION, "New", parent_id="SPEC-001", method=VerificationMethod.AUTOMATED
+    )
     human.unlink_items("VER-002", "SPEC-001", "verifies")
     assert status_of(human, "SPEC-001") is Status(state)
 
@@ -711,7 +750,7 @@ def test_satisfies_links_alter_no_status(human: Service) -> None:
 
 def test_reporting_skipped_takes_verified_back_to_implemented(human: Service) -> None:
     verified_req(human)
-    human.report_verification("VER-001", VerificationResult.SKIPPED)
+    run_check(human, "VER-001", VerificationResult.SKIPPED)
     assert status_of(human, "REQ-001") is Status.IMPLEMENTED
 
 
@@ -719,7 +758,9 @@ def test_a_failed_derivation_rolls_the_link_back(
     human: Service, storage: Storage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     verified_spec(human)
-    human.create_item(ItemType.VERIFICATION, "Pending", parent_id="REQ-003")
+    human.create_item(
+        ItemType.VERIFICATION, "Pending", parent_id="REQ-003", method=VerificationMethod.AUTOMATED
+    )
     before = (storage.get("VER-003"), storage.get("SPEC-001"), storage.log_count())
     original = storage.save
 
@@ -744,7 +785,9 @@ def test_a_new_verification_takes_its_verified_parent_back_to_implemented(
 ) -> None:
     verified_req(human) if target == "REQ-001" else verified_spec(human)
     creator = human if actor == "human" else agent
-    creator.create_item(ItemType.VERIFICATION, "Never run", parent_id=target)
+    creator.create_item(
+        ItemType.VERIFICATION, "Never run", parent_id=target, method=VerificationMethod.AUTOMATED
+    )
     assert status_of(human, target) is Status.IMPLEMENTED
 
     newest = human.get_activity(limit=2).entries
@@ -762,7 +805,9 @@ def test_creating_does_not_move_other_parents(human: Service) -> None:
     human.create_item(ItemType.REQ, "Implemented", parent_id="FEAT-001")
     approve(human, "REQ-002")
     human.mark_implemented("REQ-002")
-    human.create_item(ItemType.VERIFICATION, "New", parent_id="REQ-002")
+    human.create_item(
+        ItemType.VERIFICATION, "New", parent_id="REQ-002", method=VerificationMethod.AUTOMATED
+    )
     assert status_of(human, "REQ-002") is Status.IMPLEMENTED
 
 
@@ -872,10 +917,16 @@ def test_moving_returns_reviewed_items_to_review(
     human: Service, agent: Service, state: str, expected: Status, propagates: bool
 ) -> None:
     two_epics(human)
-    human.create_item(ItemType.VERIFICATION, "Child", parent_id="SPEC-001")  # VER-002
-    human.create_item(ItemType.VERIFICATION, "Linked", parent_id="REQ-003")  # VER-003
+    human.create_item(
+        ItemType.VERIFICATION, "Child", parent_id="SPEC-001", method=VerificationMethod.AUTOMATED
+    )  # VER-002
+    human.create_item(
+        ItemType.VERIFICATION, "Linked", parent_id="REQ-003", method=VerificationMethod.AUTOMATED
+    )  # VER-003
     human.link_items("VER-003", "SPEC-001", "verifies")
-    human.create_item(ItemType.VERIFICATION, "Draft", parent_id="SPEC-001")  # VER-004
+    human.create_item(
+        ItemType.VERIFICATION, "Draft", parent_id="SPEC-001", method=VerificationMethod.AUTOMATED
+    )  # VER-004
     if state != "draft":
         human.propose_item("SPEC-001")
     if state in ("approved", "implemented", "verified", "stale"):
@@ -884,20 +935,22 @@ def test_moving_returns_reviewed_items_to_review(
         human.mark_implemented("SPEC-001")
     if state == "verified":
         for ver in ("VER-002", "VER-003", "VER-004"):
-            human.report_verification(ver, VerificationResult.PASS)
+            run_check(human, ver, VerificationResult.PASS)
     if state == "stale":
         approve(human, "REQ-001")
         human.update_item("REQ-001", {"title": "x"}, human.get_item("REQ-001").revision)
     assert status_of(human, "SPEC-001") is Status(state)
     for ver in ("VER-002", "VER-003"):
-        approve(human, ver)
+        approve_check(human, ver)
 
     move(agent, "SPEC-001", "REQ-002")
 
     assert status_of(human, "SPEC-001") is expected
     dependents = {status_of(human, v) for v in ("VER-002", "VER-003")}
     assert dependents == {Status.STALE if propagates else Status.APPROVED}
-    assert status_of(human, "VER-004") is Status.DRAFT
+    # A draft is never staled; in the "verified" case it was approved to report on it.
+    draft = Status.STALE if state == "verified" else Status.DRAFT
+    assert status_of(human, "VER-004") is draft
     if propagates:
         causes = {
             e.details["caused_by"]
@@ -910,13 +963,12 @@ def test_moving_returns_reviewed_items_to_review(
                 agent.approve_item(item_id)
 
 
-def test_a_moved_verification_keeps_its_result(human: Service) -> None:
+def test_a_moved_verification_loses_its_result(human: Service) -> None:
     two_epics(human)
-    human.report_verification("VER-001", VerificationResult.PASS, evidence="ci", run_ref="7")
-    approve(human, "VER-001")
+    run_check(human, "VER-001", VerificationResult.PASS, evidence="ci", run_ref="7")
     moved = move(human, "VER-001", "REQ-002")
     assert moved.status is Status.PROPOSED
-    assert (moved.result, moved.evidence, moved.run_ref) == (VerificationResult.PASS, "ci", "7")
+    assert (moved.result, moved.evidence, moved.run_ref) == (None, "", None)
 
 
 def implemented(human: Service, item_id: str) -> None:
@@ -926,8 +978,10 @@ def implemented(human: Service, item_id: str) -> None:
 
 def test_the_old_parent_is_verified_when_its_pending_verification_leaves(human: Service) -> None:
     two_epics(human)
-    human.create_item(ItemType.VERIFICATION, "Passing", parent_id="REQ-001")  # VER-002
-    human.report_verification("VER-002", VerificationResult.PASS)
+    human.create_item(
+        ItemType.VERIFICATION, "Passing", parent_id="REQ-001", method=VerificationMethod.AUTOMATED
+    )  # VER-002
+    run_check(human, "VER-002", VerificationResult.PASS)
     implemented(human, "REQ-001")
     move(human, "VER-001", "REQ-003")
     assert status_of(human, "REQ-001") is Status.VERIFIED
@@ -942,7 +996,7 @@ def test_the_old_parent_loses_verified_with_its_last_verification(human: Service
     assert status_of(human, "REQ-001") is Status.IMPLEMENTED
 
 
-def test_a_parent_still_reached_by_a_link_keeps_counting_it(
+def test_a_parent_still_reached_by_a_link_is_no_longer_proven(
     human: Service, storage: Storage
 ) -> None:
     verified_req(human)
@@ -952,42 +1006,52 @@ def test_a_parent_still_reached_by_a_link_keeps_counting_it(
     ver.verifies = ["REQ-001"]
     storage.save(ver)
     move(human, "VER-001", "REQ-002")
-    assert status_of(human, "REQ-001") is Status.VERIFIED
+    assert status_of(human, "REQ-001") is Status.IMPLEMENTED
 
 
 @pytest.mark.parametrize(
     ("result", "expected"),
     [
-        (None, Status.IMPLEMENTED),
         (VerificationResult.SKIPPED, Status.IMPLEMENTED),
-        (VerificationResult.FAIL, Status.STALE),
+        (VerificationResult.BLOCKED, Status.IMPLEMENTED),
+        (VerificationResult.FAIL, Status.IMPLEMENTED),
         (VerificationResult.PASS, Status.VERIFIED),
     ],
 )
-def test_a_verified_new_parent_is_rederived(
-    human: Service, result: VerificationResult | None, expected: Status
+def test_a_moved_verification_counts_again_after_a_new_run(
+    human: Service, result: VerificationResult, expected: Status
 ) -> None:
     verified_req(human)
     human.create_item(ItemType.REQ, "Elsewhere", parent_id="FEAT-001")
-    human.create_item(ItemType.VERIFICATION, "Incoming", parent_id="REQ-002")  # VER-002
-    if result is not None:
-        human.report_verification("VER-002", result)
+    human.create_item(  # VER-002
+        ItemType.VERIFICATION,
+        "Incoming",
+        parent_id="REQ-002",
+        method=VerificationMethod.AUTOMATED,
+    )
+    run_check(human, "VER-002", VerificationResult.PASS)
     move(human, "VER-002", "REQ-001")
+    assert status_of(human, "REQ-001") is Status.IMPLEMENTED  # Unapproved and never run.
+    run_check(human, "VER-002", result)
     assert status_of(human, "REQ-001") is expected
 
 
-def test_an_implemented_new_parent_becomes_verified(human: Service) -> None:
+def test_an_implemented_new_parent_is_verified_after_the_new_run(human: Service) -> None:
     two_epics(human)
     implemented(human, "REQ-002")
-    human.report_verification("VER-001", VerificationResult.PASS)
+    run_check(human, "VER-001", VerificationResult.PASS)
     move(human, "VER-001", "REQ-002")
+    assert status_of(human, "REQ-002") is Status.IMPLEMENTED
+    run_check(human, "VER-001", VerificationResult.PASS)
     assert status_of(human, "REQ-002") is Status.VERIFIED
 
 
-def test_dropping_a_redundant_link_keeps_the_new_parents_verifications(human: Service) -> None:
+def test_dropping_a_redundant_link_keeps_counting_the_verification(human: Service) -> None:
     verified_spec(human)  # VER-002 belongs to REQ-002 and verifies SPEC-001.
     move(human, "VER-002", "SPEC-001")
     assert human.get_item("VER-002").verifies == []
+    assert status_of(human, "SPEC-001") is Status.IMPLEMENTED
+    run_check(human, "VER-002", VerificationResult.PASS)
     assert status_of(human, "SPEC-001") is Status.VERIFIED
 
 
@@ -995,7 +1059,12 @@ def test_moving_a_spec_changes_neither_requirement(human: Service) -> None:
     verified_req(human)
     human.create_item(ItemType.REQ, "Elsewhere", parent_id="FEAT-001")
     implemented(human, "REQ-002")
-    human.create_item(ItemType.VERIFICATION, "Spec check", parent_id="SPEC-001")
+    human.create_item(
+        ItemType.VERIFICATION,
+        "Spec check",
+        parent_id="SPEC-001",
+        method=VerificationMethod.AUTOMATED,
+    )
     move(human, "SPEC-001", "REQ-002")
     assert status_of(human, "REQ-001") is Status.VERIFIED
     assert status_of(human, "REQ-002") is Status.IMPLEMENTED
@@ -1015,8 +1084,8 @@ def test_a_move_is_logged_before_what_it_causes(human: Service, agent: Service, 
     assert new[0].details == {
         "from_parent": "REQ-002",
         "to_parent": "REQ-003",
-        "from_status": "draft",
-        "to_status": "draft",
+        "from_status": "approved",
+        "to_status": "proposed",
         "removed_links": [],
     }
 
@@ -1038,7 +1107,9 @@ def test_the_stale_reason_says_whether_it_was_moved_or_edited(
     human: Service, agent: Service
 ) -> None:
     two_epics(human)
-    human.create_item(ItemType.VERIFICATION, "Child", parent_id="SPEC-001")  # VER-002
+    human.create_item(
+        ItemType.VERIFICATION, "Child", parent_id="SPEC-001", method=VerificationMethod.AUTOMATED
+    )  # VER-002
     for item_id in ("SPEC-001", "VER-002"):
         approve(human, item_id)
     move(agent, "SPEC-001", "REQ-002")
@@ -1081,7 +1152,7 @@ def test_the_preview_matches_what_the_move_does(
     verified_spec(human)
     implemented(human, "REQ-003")
     for ver in ("VER-001", "VER-002"):
-        approve(human, ver)
+        approve_check(human, ver)
     approve(human, "REQ-002")
     before = {i.id: i for i in human.list_items()}
     version = human.change_version()

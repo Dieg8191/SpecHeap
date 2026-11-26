@@ -10,12 +10,13 @@ server, the web UI and the CLI run side by side) and fast graph queries. SQLite 
 that with no server, ships with Python, and fits the local-first goal. Reviewing specs through
 git diffs is deliberately not a goal; a versioning model is planned instead (see below).
 
-## Schema (version 1)
+## Schema (version 2)
 
 | Table | Purpose |
 |---|---|
-| `items` | One row per item: `id`, `type`, `number`, `title`, `status`, `parent`, `body`, and for verifications `result`, `evidence`, `run_ref`. `UNIQUE (type, number)`. |
+| `items` | One row per item: `id`, `type`, `number`, `title`, `status`, `parent`, `body`, and for verifications `method`, `result`, `evidence`, `run_ref`. `UNIQUE (type, number)`. |
 | `links` | `satisfies` and `verifies` links stored on the child side: `source`, `relation`, `target`, `position` (keeps the order). |
+| `attachments` | Evidence files: id, item, name, media type, size, SHA-256, actor, date and the content. Never updated or deleted. |
 | `audit_log` | Append-only: `seq`, `ts`, `actor`, `action`, `item_id` and the full entry as JSON in `data`. |
 
 `parent` and link targets are intentionally **not** foreign keys: the service layer validates
@@ -56,6 +57,10 @@ The version lives in `PRAGMA user_version`. On open:
   missing version, inside one transaction (another process migrating at the same time is
   handled by re-reading the version under the lock).
 
+Version 2 added `items.method` (existing verifications became `automated`) and the
+`attachments` table. A verification without a method, written by a process still running version
+1, is read as automated.
+
 To change the schema, add a new entry to `_MIGRATIONS`, bump `SCHEMA_VERSION` and add a test that
 opens a database created with the previous version.
 
@@ -71,4 +76,4 @@ the database is open; they belong to the same database.
 The audit log already says who changed what and when, and every item has a revision. A future
 history feature can add an `item_versions` table written inside the same transaction as each
 change (item id, revision, full content, actor, timestamp). That enables diffs and restoring
-earlier versions without changing the rest of the schema; it would be added as migration 2.
+earlier versions without changing the rest of the schema; it would be added as a new migration.

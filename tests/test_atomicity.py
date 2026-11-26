@@ -1,4 +1,4 @@
-﻿"""Multi-step service operations are all-or-nothing."""
+"""Multi-step service operations are all-or-nothing."""
 
 from __future__ import annotations
 
@@ -8,10 +8,18 @@ from pathlib import Path
 import pytest
 
 from specheap.core.errors import RevisionConflictError
-from specheap.core.models import Actor, Item, ItemType, Status, VerificationResult
+from specheap.core.models import (
+    Actor,
+    Item,
+    ItemType,
+    Status,
+    VerificationMethod,
+    VerificationResult,
+)
 from specheap.core.ports import Storage
 from specheap.core.service import Service
 from specheap.storage import SQLiteStorage
+from tests.helpers import run_check
 from tests.test_service import approve, build_chain
 
 
@@ -83,7 +91,7 @@ def test_failure_while_deriving_verified_keeps_the_previous_state(
     storage: Storage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     human, agent = approved_chain(storage)
-    human.report_verification("VER-001", VerificationResult.PASS)
+    run_check(human, "VER-001", VerificationResult.PASS)
     before = snapshot(storage)
 
     # Call 1 saves ``implemented``; call 2 would derive ``verified``.
@@ -105,7 +113,7 @@ def test_failure_after_recording_a_result_discards_the_result(
     # Call 1 saves the result on the verification; call 2 would derive ``verified``.
     fail_on_call(storage, monkeypatch, "save", call=2)
     with pytest.raises(Boom):
-        agent.report_verification("VER-001", VerificationResult.PASS, evidence="ci")
+        run_check(agent, "VER-001", VerificationResult.PASS, evidence="ci")
 
     assert snapshot(storage) == before
     assert human.get_item("VER-001").result is None
@@ -158,7 +166,12 @@ def test_a_move_that_fails_halfway_changes_nothing(
     storage: Storage, monkeypatch: pytest.MonkeyPatch, method: str, call: int
 ) -> None:
     human, agent = approved_chain(storage)
-    human.create_item(ItemType.VERIFICATION, "Spec check", parent_id="SPEC-001")
+    human.create_item(
+        ItemType.VERIFICATION,
+        "Spec check",
+        parent_id="SPEC-001",
+        method=VerificationMethod.AUTOMATED,
+    )
     approve(human, "VER-002")
     human.create_item(ItemType.REQ, "Other", parent_id="FEAT-001")
     revision = human.get_item("SPEC-001").revision
@@ -176,13 +189,18 @@ def test_a_failed_recalculation_discards_the_new_verification(
 ) -> None:
     human, agent = approved_chain(storage)
     human.mark_implemented("REQ-001")
-    human.report_verification("VER-001", VerificationResult.PASS)
+    run_check(human, "VER-001", VerificationResult.PASS)
     before = snapshot(storage)
 
     # Call 1 saves the new verification; call 2 would take the requirement out of ``verified``.
     fail_on_call(storage, monkeypatch, "save", call=2)
     with pytest.raises(Boom):
-        agent.create_item(ItemType.VERIFICATION, "Never run", parent_id="REQ-001")
+        agent.create_item(
+            ItemType.VERIFICATION,
+            "Never run",
+            parent_id="REQ-001",
+            method=VerificationMethod.AUTOMATED,
+        )
 
     assert snapshot(storage) == before
 
