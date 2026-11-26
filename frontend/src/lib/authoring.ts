@@ -1,4 +1,4 @@
-import type { ActivityEntry, Item, ItemType } from '../types'
+import type { ActivityEntry, Item, ItemType, Overview } from '../types'
 
 export const MAX_TITLE = 200
 export const MAX_COMMENT = 2000
@@ -18,6 +18,14 @@ export const CHILD_LABEL: Record<ItemType, string> = {
   req: 'requirement',
   spec: 'spec',
   verification: 'verification',
+}
+
+/**
+ * Whether the workspace has no epics yet. Every other item needs an epic above it, so this is also
+ * the empty workspace.
+ */
+export function hasNoEpics(overview: Pick<Overview, 'by_type'>): boolean {
+  return (overview.by_type.epic ?? 0) === 0
 }
 
 /** A message describing what is wrong with a title, or `null` when it is fine. */

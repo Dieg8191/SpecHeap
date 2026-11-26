@@ -29,6 +29,7 @@ import type { NavKey } from '../lib/nav'
 import { useWorkspace } from '../workspace'
 import CommandPalette from './CommandPalette'
 import ErrorAlert from './ErrorAlert'
+import { NewEpicProvider } from './NewEpic'
 
 const SIDEBAR_WIDTH = 232
 
@@ -138,7 +139,7 @@ function LiveIndicator() {
   )
 }
 
-/** Sidebar, top bar with search and the data gate every page sits behind. */
+/** Sidebar, top bar with search, the data gate every page sits behind and the shared dialogs. */
 export default function AppShell() {
   const theme = useTheme()
   const desktop = useMediaQuery(theme.breakpoints.up('md'))
@@ -173,67 +174,69 @@ export default function AppShell() {
   const sidebar = <Sidebar counts={counts} pathname={pathname} />
 
   return (
-    <Box sx={{ display: 'flex', minHeight: '100vh' }}>
-      {desktop ? (
-        <Drawer variant="permanent" sx={{ width: SIDEBAR_WIDTH, flexShrink: 0, '& .MuiDrawer-paper': { width: SIDEBAR_WIDTH, boxSizing: 'border-box', borderRight: 1, borderColor: 'divider', backgroundImage: 'none' } }}>
-          {sidebar}
-        </Drawer>
-      ) : (
-        <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} sx={{ '& .MuiDrawer-paper': { width: SIDEBAR_WIDTH, backgroundImage: 'none' } }}>
-          {sidebar}
-        </Drawer>
-      )}
+    <NewEpicProvider>
+      <Box sx={{ display: 'flex', minHeight: '100vh' }}>
+        {desktop ? (
+          <Drawer variant="permanent" sx={{ width: SIDEBAR_WIDTH, flexShrink: 0, '& .MuiDrawer-paper': { width: SIDEBAR_WIDTH, boxSizing: 'border-box', borderRight: 1, borderColor: 'divider', backgroundImage: 'none' } }}>
+            {sidebar}
+          </Drawer>
+        ) : (
+          <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)} sx={{ '& .MuiDrawer-paper': { width: SIDEBAR_WIDTH, backgroundImage: 'none' } }}>
+            {sidebar}
+          </Drawer>
+        )}
 
-      <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-        <Stack
-          component="header"
-          direction="row"
-          spacing={1.5}
-          sx={(t) => ({
-            position: 'sticky',
-            top: 0,
-            zIndex: t.zIndex.appBar,
-            px: { xs: 1.5, sm: 3 },
-            height: 56,
-            alignItems: 'center',
-            borderBottom: 1,
-            borderColor: 'divider',
-            backdropFilter: 'blur(8px)',
-            bgcolor: alpha(t.palette.background.paper, 0.85),
-          })}
-        >
-          {!desktop && (
-            <IconButton aria-label="Open navigation" onClick={() => setDrawerOpen(true)} edge="start">
-              <MenuIcon />
-            </IconButton>
-          )}
-          <SearchButton onClick={() => setPaletteOpen(true)} />
-          <Box sx={{ flex: 1 }} />
-          <LiveIndicator />
-          <Tooltip title={mode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
-            <IconButton aria-label="Toggle color mode" onClick={toggle}>
-              {mode === 'dark' ? <LightMode /> : <DarkMode />}
-            </IconButton>
-          </Tooltip>
-        </Stack>
+        <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+          <Stack
+            component="header"
+            direction="row"
+            spacing={1.5}
+            sx={(t) => ({
+              position: 'sticky',
+              top: 0,
+              zIndex: t.zIndex.appBar,
+              px: { xs: 1.5, sm: 3 },
+              height: 56,
+              alignItems: 'center',
+              borderBottom: 1,
+              borderColor: 'divider',
+              backdropFilter: 'blur(8px)',
+              bgcolor: alpha(t.palette.background.paper, 0.85),
+            })}
+          >
+            {!desktop && (
+              <IconButton aria-label="Open navigation" onClick={() => setDrawerOpen(true)} edge="start">
+                <MenuIcon />
+              </IconButton>
+            )}
+            <SearchButton onClick={() => setPaletteOpen(true)} />
+            <Box sx={{ flex: 1 }} />
+            <LiveIndicator />
+            <Tooltip title={mode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
+              <IconButton aria-label="Toggle color mode" onClick={toggle}>
+                {mode === 'dark' ? <LightMode /> : <DarkMode />}
+              </IconButton>
+            </Tooltip>
+          </Stack>
 
-        <Container maxWidth="xl" component="main" sx={{ py: 3.5, px: { xs: 2, sm: 3 } }}>
-          {data ? (
-            <Outlet />
-          ) : error ? (
-            <Stack spacing={2} sx={{ alignItems: 'flex-start' }}>
-              <ErrorAlert error={error} />
-              <ButtonBase onClick={() => void refresh()} sx={{ color: 'primary.main', fontWeight: 600 }}>
-                Try again
-              </ButtonBase>
-            </Stack>
-          ) : (
-            loading && <CircularProgress aria-label="Loading" />
-          )}
-        </Container>
+          <Container maxWidth="xl" component="main" sx={{ py: 3.5, px: { xs: 2, sm: 3 } }}>
+            {data ? (
+              <Outlet />
+            ) : error ? (
+              <Stack spacing={2} sx={{ alignItems: 'flex-start' }}>
+                <ErrorAlert error={error} />
+                <ButtonBase onClick={() => void refresh()} sx={{ color: 'primary.main', fontWeight: 600 }}>
+                  Try again
+                </ButtonBase>
+              </Stack>
+            ) : (
+              loading && <CircularProgress aria-label="Loading" />
+            )}
+          </Container>
+        </Box>
+
+        {paletteOpen && <CommandPalette items={data?.items ?? []} onClose={() => setPaletteOpen(false)} />}
       </Box>
-
-      {paletteOpen && <CommandPalette items={data?.items ?? []} onClose={() => setPaletteOpen(false)} />}
-    </Box>
+    </NewEpicProvider>
   )
 }

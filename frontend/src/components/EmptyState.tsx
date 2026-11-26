@@ -6,7 +6,9 @@ export default function EmptyState({ icon, children }: { icon?: ReactNode; child
   return (
     <Stack spacing={1} sx={{ alignItems: 'center', py: 4, px: 2, color: 'text.secondary', textAlign: 'center' }}>
       {icon}
-      <Typography variant="body2">{children}</Typography>
+      <Typography variant="body2" component="div">
+        {children}
+      </Typography>
     </Stack>
   )
 }

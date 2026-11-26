@@ -266,6 +266,24 @@ def test_create_an_item_under_a_parent(client: TestClient, agent: Service) -> No
     assert agent.get_activity(item_id="SPEC-002").entries[0].actor == "human"
 
 
+def test_create_an_epic_without_a_parent(client: TestClient, agent: Service) -> None:
+    response = post(client, "/api/items", {"type": "epic", "title": "Billing"})
+    assert response.status_code == 201
+    item = response.json()["item"]
+    assert (item["id"], item["status"], item["parent"]) == ("EPIC-001", "draft", None)
+    assert agent.get_activity(item_id="EPIC-001").entries[0].actor == "human"
+
+
+def test_an_epic_cannot_be_given_a_parent(client: TestClient, agent: Service) -> None:
+    seed(agent)
+    before = len(agent.list_items())
+    response = post(
+        client, "/api/items", {"type": "epic", "title": "Billing", "parent_id": "EPIC-001"}
+    )
+    assert (response.status_code, response.json()["error"]["code"]) == (409, "INVALID_PARENT")
+    assert len(agent.list_items()) == before
+
+
 @pytest.mark.parametrize(
     ("payload", "code", "status"),
     [

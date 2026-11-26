@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CHILD_LABEL, CHILD_TYPES, MAX_COMMENT, MAX_TITLE, commentProblem, pendingFeedback, titleProblem } from './authoring'
+import { CHILD_LABEL, CHILD_TYPES, MAX_COMMENT, MAX_TITLE, commentProblem, hasNoEpics, pendingFeedback, titleProblem } from './authoring'
 import { makeEntry } from './testing'
 
 describe('CHILD_TYPES', () => {
@@ -15,6 +15,14 @@ describe('CHILD_TYPES', () => {
     const creatable = new Set(Object.values(CHILD_TYPES).flat())
     expect([...creatable].sort()).toEqual(['feature', 'req', 'spec', 'verification'])
     for (const type of Object.keys(CHILD_TYPES)) expect(CHILD_LABEL[type as keyof typeof CHILD_LABEL]).toBeTruthy()
+  })
+})
+
+describe('hasNoEpics', () => {
+  it('is true only while there is no epic', () => {
+    expect(hasNoEpics({ by_type: {} })).toBe(true)
+    expect(hasNoEpics({ by_type: { epic: 0 } })).toBe(true)
+    expect(hasNoEpics({ by_type: { epic: 1 } })).toBe(false)
   })
 })
 

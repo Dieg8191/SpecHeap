@@ -1,3 +1,4 @@
+import Add from '@mui/icons-material/Add'
 import KeyboardReturn from '@mui/icons-material/KeyboardReturn'
 import Search from '@mui/icons-material/Search'
 import Box from '@mui/material/Box'
@@ -7,15 +8,29 @@ import Stack from '@mui/material/Stack'
 import Typography from '@mui/material/Typography'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { asksForCommand, matchCommands } from '../lib/commands'
+import type { Command } from '../lib/commands'
 import { NAV_ITEMS } from '../lib/nav'
 import type { NavItem } from '../lib/nav'
 import { searchItems } from '../lib/search'
 import { MONO } from '../theme'
 import type { Item } from '../types'
+import { useNewEpic } from './NewEpic'
 import StatusChip from './StatusChip'
 import TypeIcon from './TypeIcon'
 
-type Row = { kind: 'page'; page: NavItem } | { kind: 'item'; item: Item }
+type Row = { kind: 'page'; page: NavItem } | { kind: 'command'; command: Command } | { kind: 'item'; item: Item }
+
+function rowKey(row: Row): string {
+  if (row.kind === 'page') return `p-${row.page.key}`
+  return row.kind === 'command' ? `c-${row.command.key}` : `i-${row.item.id}`
+}
+
+function headingOf(row: Row, query: string): string {
+  if (row.kind === 'page') return 'Pages'
+  if (row.kind === 'command') return 'Actions'
+  return query.trim() === '' ? 'Needs review' : 'Items'
+}
 
 interface Props {
   items: Item[]
@@ -28,9 +43,10 @@ function matchPages(query: string): NavItem[] {
   return NAV_ITEMS.filter((page) => page.label.toLowerCase().includes(q) || page.keywords.includes(q))
 }
 
-/** Jump to any page or item by typing: `Ctrl+K` anywhere, or `/` when not in a text field. */
+/** Jump to any page or item, or run an action, by typing: `Ctrl+K` anywhere, or `/` when not in a text field. */
 export default function CommandPalette({ items, onClose }: Props) {
   const navigate = useNavigate()
+  const newEpic = useNewEpic()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
@@ -42,9 +58,11 @@ export default function CommandPalette({ items, onClose }: Props) {
       query.trim() === ''
         ? items.filter((i) => i.status === 'proposed' || i.status === 'stale').slice(0, 5)
         : searchItems(items, query)
-    // Items first when the query looks like an id or matched items; pages first otherwise.
     const itemRows = found.map((item): Row => ({ kind: 'item', item }))
-    return query.trim() === '' ? [...pages, ...itemRows] : [...itemRows, ...pages]
+    const commands = matchCommands(query).map((command): Row => ({ kind: 'command', command }))
+    if (query.trim() === '') return [...pages, ...commands, ...itemRows]
+    // A query such as "new epic" asks for an action; anything else is a search, items first.
+    return asksForCommand(query) ? [...commands, ...itemRows, ...pages] : [...itemRows, ...pages, ...commands]
   }, [items, query])
 
   const current = Math.min(active, Math.max(rows.length - 1, 0))
@@ -55,8 +73,9 @@ export default function CommandPalette({ items, onClose }: Props) {
 
   function choose(row: Row | undefined) {
     if (!row) return
-    navigate(row.kind === 'page' ? row.page.path : `/items/${row.item.id}`)
     onClose()
+    if (row.kind === 'command') newEpic.open()
+    else navigate(row.kind === 'page' ? row.page.path : `/items/${row.item.id}`)
   }
 
   function onKeyDown(event: React.KeyboardEvent) {
@@ -73,7 +92,6 @@ export default function CommandPalette({ items, onClose }: Props) {
   }
 
   const optionId = (index: number) => `palette-option-${index}`
-  const itemRowsStart = rows.findIndex((row) => row.kind === 'item')
 
   return (
     <Dialog
@@ -112,13 +130,12 @@ export default function CommandPalette({ items, onClose }: Props) {
         )}
         {rows.map((row, index) => {
           const selected = index === current
-          const showHeader = index === 0 || (index === itemRowsStart && itemRowsStart > 0)
-          const heading = row.kind === 'page' ? 'Pages' : query.trim() === '' ? 'Needs review' : 'Items'
+          const showHeader = index === 0 || rows[index - 1].kind !== row.kind
           return (
-            <Box key={row.kind === 'page' ? `p-${row.page.key}` : `i-${row.item.id}`}>
+            <Box key={rowKey(row)}>
               {showHeader && (
                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block', px: 2, pt: 1, pb: 0.5, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                  {heading}
+                  {headingOf(row, query)}
                 </Typography>
               )}
               <Stack
@@ -137,6 +154,14 @@ export default function CommandPalette({ items, onClose }: Props) {
                     <Typography sx={{ flex: 1 }}>{row.page.label}</Typography>
                     <Typography variant="caption" color="text.secondary">
                       Go to page
+                    </Typography>
+                  </>
+                ) : row.kind === 'command' ? (
+                  <>
+                    <Add fontSize="small" color="action" />
+                    <Typography sx={{ flex: 1 }}>{row.command.label}</Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      Action
                     </Typography>
                   </>
                 ) : (
@@ -160,7 +185,7 @@ export default function CommandPalette({ items, onClose }: Props) {
 
       <Stack direction="row" spacing={2} sx={{ px: 2, py: 1, borderTop: 1, borderColor: 'divider', color: 'text.secondary' }}>
         <Typography variant="caption">↑↓ to move</Typography>
-        <Typography variant="caption">Enter to open</Typography>
+        <Typography variant="caption">Enter to select</Typography>
         <Typography variant="caption">Esc to close</Typography>
         <Typography variant="caption" sx={{ ml: 'auto' }}>
           Tip: type <code>req9</code> to jump to REQ-009

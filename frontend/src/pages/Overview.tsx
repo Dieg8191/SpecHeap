@@ -17,12 +17,14 @@ import ActionButtons from '../components/ActionButtons'
 import ActivityList from '../components/ActivityList'
 import EmptyState from '../components/EmptyState'
 import ErrorAlert from '../components/ErrorAlert'
+import FirstEpicPrompt from '../components/FirstEpicPrompt'
 import ItemRows, { ItemRow } from '../components/ItemRow'
 import PageHeader from '../components/PageHeader'
 import SectionCard from '../components/SectionCard'
 import StatCard from '../components/StatCard'
 import StatusBar from '../components/StatusBar'
 import { useApi } from '../hooks/useApi'
+import { hasNoEpics } from '../lib/authoring'
 import { GAP_GROUPS } from '../lib/meta'
 import type { ActionView } from '../types'
 import { useWorkspace, useWorkspaceData } from '../workspace'
@@ -58,9 +60,23 @@ export default function Overview() {
     plural(overview.by_type.verification ?? 0, 'verification'),
   ].join(' · ')
 
+  const header = <PageHeader title="Overview" subtitle="Where the specification stands and what needs a decision." />
+
+  // With nothing to measure, the statistics would only mislead (an empty workspace is "100% covered").
+  if (hasNoEpics(overview)) {
+    return (
+      <Stack spacing={3}>
+        {header}
+        <SectionCard title="Get started" flush>
+          <FirstEpicPrompt />
+        </SectionCard>
+      </Stack>
+    )
+  }
+
   return (
     <Stack spacing={3}>
-      <PageHeader title="Overview" subtitle="Where the specification stands and what needs a decision." />
+      {header}
 
       <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', lg: 'repeat(4, 1fr)' } }}>
         <StatCard icon={Inventory2} label="Items" value={overview.total_items} hint={typeSummary} />
