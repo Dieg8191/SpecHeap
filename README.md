@@ -258,8 +258,6 @@ process:
 - every change, including the ones the system derives, is recorded in the `audit_log` table;
 - the schema is versioned, so future releases can migrate it.
 
-Details, schema and backups: [docs/storage.md](docs/storage.md).
-
 ## Project layout
 
 ```
@@ -277,7 +275,6 @@ src/specheap/
   cli.py      the `specheap` command
 frontend/     React + Vite + Material UI single-page app
 tests/        backend tests, run against every storage adapter
-docs/         design notes
 ```
 
 ## Development
@@ -310,14 +307,8 @@ its own backlog lives in a SpecHeap workspace that Claude Code reads and writes 
 - The UI cannot delete items.
 - No authentication or multi-user hosting. The web UI is local-only by design for now.
 
-**Planned:** item history and diffs (an `item_versions` table, see
-[docs/storage.md](docs/storage.md)), a "code mode" where agents write scripts against the service
+**Planned:** item history and diffs (an `item_versions` table), a "code mode" where agents write scripts against the service
 instead of chaining tool calls, accessibility work on the UI, and an optional hosted mode.
-
-## Documentation
-
-- [docs/storage.md](docs/storage.md): database schema, transactions, concurrency, migrations.
-- [docs/mcp-scope.md](docs/mcp-scope.md): scope and design of the MCP interface (in Spanish).
 
 ## License
 
