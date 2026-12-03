@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError, api } from '../api'
 import type { Gaps, Item } from '../types'
-import { buildTree, defaultExpanded, expandableIds, filterTree, gapLabels, verificationStats, visibleRows } from './tree'
+import { buildTree, expandableIds, filterTree, gapLabels, verificationStats, visibleRows } from './tree'
 
 function item(id: string, type: Item['type'], parent: string | null = null): Item {
   return {
@@ -138,18 +138,13 @@ describe('filterTree', () => {
 })
 
 describe('expansion', () => {
-  it('opens epics and features by default but not requirements', () => {
-    const nodes = buildTree(sample())
-    expect([...defaultExpanded(nodes)].sort()).toEqual(['EPIC-001', 'FEAT-001'])
-  })
-
   it('lists every node that can be expanded', () => {
     expect(expandableIds(buildTree(sample())).sort()).toEqual(['EPIC-001', 'FEAT-001', 'REQ-001', 'REQ-002'])
   })
 
   it('flattens only the visible rows with their depth', () => {
     const nodes = buildTree(sample())
-    const rows = visibleRows(nodes, defaultExpanded(nodes))
+    const rows = visibleRows(nodes, new Set(['EPIC-001', 'FEAT-001']))
     expect(rows.map((r) => [r.node.item.id, r.depth])).toEqual([
       ['EPIC-001', 0],
       ['FEAT-001', 1],

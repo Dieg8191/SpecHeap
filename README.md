@@ -221,7 +221,8 @@ their evidence, the item's history and the actions you may take. Light and dark 
 
 **It updates by itself.** The page checks for changes every few seconds (a tiny request, paused
 while the tab is hidden), so what an agent proposes over MCP appears in your queue without
-reloading. The green *Live* dot turns amber if the server cannot be reached.
+reloading. In the Explorer every branch starts closed, and the ones you open stay open in your
+browser.
 
 **Keyboard.** `Ctrl+K` (or `/`) opens a search that jumps to any page or item; typing `req9` goes
 straight to `REQ-009`. In Review: `j` / `k` move, `a` approves, `r` requests changes, `x` selects, `o` opens the item.

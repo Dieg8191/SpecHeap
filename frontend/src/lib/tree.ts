@@ -100,19 +100,6 @@ export function expandableIds(nodes: TreeNode[]): string[] {
   return nodes.flatMap((node) => (node.children.length > 0 ? [node.item.id, ...expandableIds(node.children)] : []))
 }
 
-/** By default epics and features are open so the tree shows the structure at a glance. */
-export function defaultExpanded(nodes: TreeNode[]): Set<string> {
-  const open = new Set<string>()
-  const walk = (list: TreeNode[]) => {
-    for (const node of list) {
-      if ((node.item.type === 'epic' || node.item.type === 'feature') && node.children.length > 0) open.add(node.item.id)
-      walk(node.children)
-    }
-  }
-  walk(nodes)
-  return open
-}
-
 export interface TreeRow {
   node: TreeNode
   depth: number

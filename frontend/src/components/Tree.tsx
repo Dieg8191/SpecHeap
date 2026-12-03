@@ -12,9 +12,9 @@ import TextField from '@mui/material/TextField'
 import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 import { useMemo, useState } from 'react'
+import { readExpanded, writeExpanded } from '../lib/expanded'
 import { ALL_STATUSES } from '../lib/meta'
 import {
-  defaultExpanded,
   expandableIds,
   filterTree,
   isFiltering,
@@ -33,7 +33,7 @@ const INDENT = 22
 export default function Tree({ nodes, counts }: { nodes: TreeNode[]; counts: Record<string, number> }) {
   const [query, setQuery] = useState('')
   const [statuses, setStatuses] = useState<ReadonlySet<Status>>(new Set())
-  const [expanded, setExpanded] = useState<Set<string>>(() => defaultExpanded(nodes))
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(readExpanded)
 
   const filter = useMemo(() => ({ query, statuses }), [query, statuses])
   const filtering = isFiltering(filter)
@@ -48,10 +48,15 @@ export default function Tree({ nodes, counts }: { nodes: TreeNode[]; counts: Rec
     setStatuses(next)
   }
 
+  function openOnly(ids: Set<string>) {
+    setExpanded(ids)
+    writeExpanded(ids)
+  }
+
   function toggleNode(id: string) {
     const next = new Set(expanded)
     if (!next.delete(id)) next.add(id)
-    setExpanded(next)
+    openOnly(next)
   }
 
   return (
@@ -77,14 +82,14 @@ export default function Tree({ nodes, counts }: { nodes: TreeNode[]; counts: Rec
           />
           <Tooltip title="Expand all">
             <span>
-              <IconButton aria-label="Expand all" disabled={filtering} onClick={() => setExpanded(new Set(expandableIds(nodes)))}>
+              <IconButton aria-label="Expand all" disabled={filtering} onClick={() => openOnly(new Set(expandableIds(nodes)))}>
                 <UnfoldMore />
               </IconButton>
             </span>
           </Tooltip>
           <Tooltip title="Collapse all">
             <span>
-              <IconButton aria-label="Collapse all" disabled={filtering} onClick={() => setExpanded(new Set())}>
+              <IconButton aria-label="Collapse all" disabled={filtering} onClick={() => openOnly(new Set())}>
                 <UnfoldLess />
               </IconButton>
             </span>

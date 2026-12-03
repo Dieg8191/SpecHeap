@@ -19,7 +19,6 @@ export default function Explorer() {
     <>
       <PageHeader
         title="Explorer"
-        subtitle="Epic → Feature → Requirement → Spec → Verification"
         actions={
           <Button variant="contained" startIcon={<Add />} onClick={newEpic.open} sx={{ alignSelf: { xs: 'flex-start', sm: 'center' }, flexShrink: 0 }}>
             New epic

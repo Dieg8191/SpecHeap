@@ -23,7 +23,6 @@ import { useEffect, useState } from 'react'
 import { Link as RouterLink, Outlet, useLocation } from 'react-router-dom'
 import { useColorMode } from '../colorMode'
 import { isTypingTarget } from '../hooks/useHotkeys'
-import { relativeTime } from '../lib/activity'
 import { NAV_ITEMS } from '../lib/nav'
 import type { NavKey } from '../lib/nav'
 import { isPending } from '../lib/testcases'
@@ -122,24 +121,6 @@ function SearchButton({ onClick }: { onClick: () => void }) {
   )
 }
 
-function LiveIndicator() {
-  const { live, updatedAt } = useWorkspace()
-  const color = live ? 'success.main' : 'warning.main'
-  const title = live
-    ? `Live: checking for changes every few seconds${updatedAt ? ` · updated ${relativeTime(updatedAt.toISOString())}` : ''}`
-    : 'Cannot reach the SpecHeap server. Retrying…'
-  return (
-    <Tooltip title={title}>
-      <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', color: 'text.secondary' }} role="status" aria-label={live ? 'Live' : 'Offline'}>
-        <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: color, boxShadow: (theme) => `0 0 0 3px ${alpha(theme.palette[live ? 'success' : 'warning'].main, 0.2)}` }} />
-        <Typography variant="caption" sx={{ display: { xs: 'none', sm: 'block' } }}>
-          {live ? 'Live' : 'Offline'}
-        </Typography>
-      </Stack>
-    </Tooltip>
-  )
-}
-
 /** Sidebar, top bar with search, the data gate every page sits behind and the shared dialogs. */
 export default function AppShell() {
   const theme = useTheme()
@@ -212,7 +193,6 @@ export default function AppShell() {
             )}
             <SearchButton onClick={() => setPaletteOpen(true)} />
             <Box sx={{ flex: 1 }} />
-            <LiveIndicator />
             <Tooltip title={mode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
               <IconButton aria-label="Toggle color mode" onClick={toggle}>
                 {mode === 'dark' ? <LightMode /> : <DarkMode />}

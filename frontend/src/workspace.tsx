@@ -13,9 +13,6 @@ interface WorkspaceValue {
   loading: boolean
   /** Grows with every change; pages that fetch their own data reload when it moves. */
   version: number
-  /** Whether the last check reached the server. */
-  live: boolean
-  updatedAt: Date | null
   refresh: () => Promise<void>
 }
 
@@ -30,8 +27,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<Dashboard | null>(null)
   const [error, setError] = useState<ApiError | null>(null)
   const [loading, setLoading] = useState(true)
-  const [live, setLive] = useState(true)
-  const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
   const knownVersion = useRef<number | null>(null)
   const inFlight = useRef(false)
 
@@ -43,11 +38,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       knownVersion.current = next.version
       setData(next)
       setError(null)
-      setLive(true)
-      setUpdatedAt(new Date())
     } catch (caught) {
       setError(toApiError(caught))
-      setLive(false)
     } finally {
       setLoading(false)
       inFlight.current = false
@@ -63,10 +55,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (document.visibilityState !== 'visible') return
       try {
         const { version } = await api.changes()
-        setLive(true)
         if (knownVersion.current === null || version !== knownVersion.current) await load()
       } catch {
-        setLive(false)
+        // The server cannot be reached; the next check tries again.
       }
     }
     const timer = window.setInterval(() => void check(), POLL_INTERVAL_MS)
@@ -79,8 +70,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [load])
 
   const value = useMemo<WorkspaceValue>(
-    () => ({ data, error, loading, version: data?.version ?? 0, live, updatedAt, refresh: load }),
-    [data, error, loading, live, updatedAt, load],
+    () => ({ data, error, loading, version: data?.version ?? 0, refresh: load }),
+    [data, error, loading, load],
   )
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>
 }
