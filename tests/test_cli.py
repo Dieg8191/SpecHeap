@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,53 @@ def test_init_creates_the_database_and_is_idempotent(tmp_path: Path) -> None:
         assert [i.title for i in storage.all()] == ["Keep me"]
     finally:
         storage.close()
+
+
+def test_init_creates_an_mcp_config_agents_can_use(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["init", "--root", str(tmp_path)]) == 0
+    config = json.loads((tmp_path / ".mcp.json").read_text(encoding="utf-8"))
+    assert config == {
+        "mcpServers": {"specheap": {"command": "specheap", "args": ["mcp", "--root", "."]}}
+    }
+    output = capsys.readouterr().out
+    assert "no port" in output  # MCP is stdio; the UI port is not an MCP endpoint.
+
+
+def test_init_warns_when_an_existing_mcp_config_lacks_specheap(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mine = '{"mcpServers": {"other": {"command": "x"}}}\n'
+    (tmp_path / ".mcp.json").write_text(mine, encoding="utf-8")
+    assert main(["init", "--root", str(tmp_path)]) == 0
+    assert (tmp_path / ".mcp.json").read_text(encoding="utf-8") == mine  # Never overwritten.
+    captured = capsys.readouterr()
+    assert "warning" in captured.err and "no 'specheap' server" in captured.err
+    assert '"specheap"' in captured.err  # It shows what to add.
+    assert main(["init", "--root", str(tmp_path)]) == 0  # And running it again is harmless.
+    assert (tmp_path / ".mcp.json").read_text(encoding="utf-8") == mine
+
+
+def test_init_warns_about_an_unreadable_mcp_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for broken in ("{not json", "[]", "null", '{"mcpServers": []}'):
+        (tmp_path / ".mcp.json").write_text(broken, encoding="utf-8")
+        assert main(["init", "--root", str(tmp_path)]) == 0
+        assert "warning" in capsys.readouterr().err, broken
+        assert (tmp_path / ".mcp.json").read_text(encoding="utf-8") == broken
+
+
+def test_init_is_quiet_when_the_mcp_config_already_has_specheap(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["init", "--root", str(tmp_path)]) == 0
+    capsys.readouterr()
+    assert main(["init", "--root", str(tmp_path)]) == 0
+    captured = capsys.readouterr()
+    assert "already declares the specheap server" in captured.out
+    assert captured.err == ""
 
 
 def test_serve_starts_uvicorn_on_loopback(

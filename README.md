@@ -103,11 +103,16 @@ cd ..
 Then, inside the project you want to specify:
 
 ```bash
-specheap init       # creates .specheap/specheap.db
+specheap init       # creates .specheap/specheap.db and a .mcp.json for agents
 specheap serve      # review UI at http://127.0.0.1:8765
 ```
 
 Connect an agent (next section), let it propose requirements, and approve them in the browser.
+
+> **The UI and the agent connection are two different things.** `specheap serve` is the web page
+> where *you* review, and its port is not an MCP endpoint. Agents connect over MCP, which uses
+> **stdio**: the agent's client starts `specheap mcp` itself, so there is no port or URL to give
+> it. `specheap init` writes the `.mcp.json` that tells the client how.
 
 ## Connect an AI agent
 
@@ -140,7 +145,9 @@ If the server shows as failed to connect, `specheap` is not on that `PATH`: run 
 
 ### In your own project
 
-Copy the same file to the root of any project (the project needs its own `specheap init`):
+`specheap init` creates this file for you in the project root. It never overwrites one that
+exists: if that file does not declare the `specheap` server it prints a warning with what to add.
+To write it by hand (the project needs its own `specheap init`):
 
 ```json
 {

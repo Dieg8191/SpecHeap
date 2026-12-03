@@ -8,6 +8,7 @@ SQLite database at ``<project>/.specheap/specheap.db``.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -65,6 +66,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             storage = SQLiteStorage.for_project(root)
             storage.close()
             print(f"Initialized {project_database_path(root)}")
+            message, warning = _connect_agents(root)
+            print(message, file=sys.stderr if warning else sys.stdout)
             return 0
 
         database = project_database_path(root)
@@ -102,6 +105,48 @@ def _run(args: argparse.Namespace, storage: SQLiteStorage) -> int:
     if args.command == "gaps":
         return _print_gaps(service, args.scope)
     return 2
+
+
+MCP_CONFIG_NAME = ".mcp.json"
+MCP_CONFIG = {"mcpServers": {"specheap": {"command": "specheap", "args": ["mcp", "--root", "."]}}}
+
+
+def _has_specheap_server(path: Path) -> bool | None:
+    """Whether an existing MCP config declares a ``specheap`` server; ``None`` if unreadable."""
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+        return "specheap" in config["mcpServers"]
+    except KeyError:
+        return False
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _connect_agents(root: Path) -> tuple[str, bool]:
+    """Create ``.mcp.json`` for MCP clients unless the project already has one.
+
+    Returns the message and whether it is a warning (an existing file that does not give agents
+    the ``specheap`` server). The existing file is never changed.
+    """
+    path = root / MCP_CONFIG_NAME
+    snippet = json.dumps(MCP_CONFIG, indent=2)
+    explanation = (
+        "Agents connect over MCP, which uses stdio: the client starts 'specheap mcp' itself, so "
+        "there is no port or URL for it. 'specheap serve' is only the review UI for people."
+    )
+    if not path.exists():
+        path.write_text(f"{snippet}\n", encoding="utf-8")
+        created = f"Created {path} so agents opened in this folder can find the server."
+        return f"{created}\n{explanation}", False
+    declared = _has_specheap_server(path)
+    if declared:
+        return f"{path} already declares the specheap server.\n{explanation}", False
+    reason = "is not valid JSON" if declared is None else "has no 'specheap' server"
+    warning = (
+        f"warning: {path} {reason}, so agents will not find SpecHeap. It was left unchanged; "
+        "add this server to it:"
+    )
+    return f"{warning}\n{snippet}\n{explanation}", True
 
 
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
