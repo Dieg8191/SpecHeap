@@ -78,10 +78,6 @@ result) or **automated**. A result counts only while the verification is approve
 moving it, an agent changing what it verifies, or an upstream change clears the result (the
 history keeps it). Agents read the evidence people attach with `get_attachment`.
 
-Upgrading from an earlier version changes the database the first time it is opened: existing
-verifications become automated and nothing else changes. Stop every SpecHeap process first and
-copy `.specheap/` as a backup; older versions cannot open the upgraded database.
-
 Only requirements and specs are implemented and verified; epics, features and verifications stop
 at `approved`.
 
