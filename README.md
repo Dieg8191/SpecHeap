@@ -29,6 +29,9 @@ verification actually passed.
   and verification built on it as `stale`, so nothing silently drifts.
 - **Safe with several writers.** One SQLite file, atomic multi-step operations, unique ids and
   optimistic concurrency, so an agent over MCP and you in the browser can work at the same time.
+- **Built for agents to recover on their own.** Errors are structured (`code`, `message`, `hint`),
+  and updates must carry the revision the writer last read, so a stale write is rejected with
+  `REVISION_CONFLICT` instead of overwriting someone else's work.
 - **Three interfaces, one set of rules.** MCP for agents, a web UI for review, a CLI for scripts and
   CI. They all go through the same service layer.
 
@@ -187,7 +190,7 @@ Errors are structured (`code`, `message`, `hint`) so an agent can recover on its
 
 ## Web UI
 
-`specheap serve` starts a React + Material UI app with a sidebar and six pages:
+`specheap serve` starts a React + Material UI app with a sidebar and seven pages:
 
 | Page | What it is for |
 |---|---|
@@ -297,17 +300,17 @@ the Python wheel. Build it (`npm run build`) before packaging a release.
 
 ## Status and roadmap
 
-**Works today:** the traceability model and lifecycle, atomic SQLite storage, the MCP server
-(verified end to end over a real stdio connection with the official SDK client), the review UI and
-the CLI.
+**Works today:** the traceability model and lifecycle, manual and automated test cases with
+evidence, atomic SQLite storage, the MCP server (tested over a real stdio connection with the
+official SDK client), the review and authoring UI and the CLI. SpecHeap is developed with itself:
+its own backlog lives in a SpecHeap workspace that Claude Code reads and writes over MCP.
 
 **Not done yet:**
 
 - Not published to PyPI, so `uvx specheap` does not work yet; there is no CI.
-- The MCP server has been exercised through the SDK client but not yet through an interactive
-  agent such as Claude Code. That is the next validation step.
-- The UI cannot delete items, link or unlink them, or change an item's parent; those are only
-  available to agents over MCP.
+- The MCP server has only been used day to day with Claude Code, on this project. Other agents and
+  other people's projects are the next validation step.
+- The UI cannot delete items.
 - No authentication or multi-user hosting. The web UI is local-only by design for now.
 
 **Planned:** item history and diffs (an `item_versions` table, see
